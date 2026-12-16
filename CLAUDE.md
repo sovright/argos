@@ -180,9 +180,18 @@ or `ps` (T-S6). Wired in `crates/zeck-cli/src/main.rs`; covered by
 `crates/zeck-cli/tests/wallet_file_cli.rs`, which runs the real binary
 against the golden fixtures.
 
-### NU7 qualification
+### NU8 qualification
 
-The coordinated NU7 SDK requires Rust 1.89. Keep `RUSTFLAGS=''` and
+Use the full librustzcash revision in Cargo.toml for the wallet stack and run
+`python3 scripts/check-nu8-sdk.py` after dependency changes. Use the SDK's network
+schedule and next inclusion height for fees, branch selection and ZIP 219.
+From NU8, direct transparent sweeps prefer an Orchard receiver for Ironwood.
+A PQ-only Unified Address uses a V7 transparent output without a memo.
+Preserve the public-payment warning, recipient binding and per-batch dust checks.
+Check the final receiver before offering a fee-paying HD shielding stage.
+See `docs/qualification/nu8-supported-recovery.md` for tests and release gates.
+
+The coordinated NU8 SDK requires Rust 1.91. Keep `RUSTFLAGS=''` and
 `CARGO_INCREMENTAL=0` consistent across Cargo invocations. The ordinary
 regtest schedule remains pre-NU7; `tests/regtest/zebrad-nu7*.toml` use
 independent profiles and state. `nu7_readiness.rs` includes an actual old-SDK

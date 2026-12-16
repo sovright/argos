@@ -151,7 +151,7 @@ log "Ironwood (NU6.3) present in the chain's upgrade set"
 # ── Build the funding helper ───────────────────────────────────────────────
 
 log "building argos-regtest-funder ..."
-( cd "$REPO_ROOT" && CARGO_INCREMENTAL=0 RUSTFLAGS='' cargo +1.89 build -q -p argos-core --features argos-network --bin argos-regtest-funder ) \
+( cd "$REPO_ROOT" && CARGO_INCREMENTAL=0 RUSTFLAGS='' cargo +1.91 build -q -p argos-core --features argos-network --bin argos-regtest-funder ) \
     || die "failed to build argos-regtest-funder"
 FUNDER="${CARGO_TARGET_DIR:-$REPO_ROOT/target}/debug/argos-regtest-funder"
 readonly FUNDER

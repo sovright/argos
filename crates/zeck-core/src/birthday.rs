@@ -1164,7 +1164,7 @@ async fn probe_transparent(
 struct ShieldedProbeKeys<'a> {
     seed_phrase: &'a SecretString,
     seed: &'a [u8; 64],
-    transparent_account: &'a zcash_transparent::keys::AccountPrivKey,
+    transparent_account: &'a zcash_keys::keys::transparent::AccountPrivKey,
     sapling_floor: u32,
 }
 
@@ -1380,6 +1380,7 @@ fn check_probe_activity(wallet_db_path: &std::path::Path) -> ZeckResult<bool> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sapling_received_notes)
           OR EXISTS(SELECT 1 FROM orchard_received_notes)
+          OR EXISTS(SELECT 1 FROM ironwood_received_notes)
           OR EXISTS(SELECT 1 FROM transparent_received_outputs)",
         [],
         |row| row.get(0),
@@ -1429,6 +1430,32 @@ mod tests {
         let missing = container.path().join("missing-wallet.sqlite");
 
         assert!(check_probe_activity(&missing).is_err());
+    }
+
+    #[test]
+    fn probe_detects_ironwood_only_activity() {
+        let container = tempfile::tempdir().unwrap();
+        let (guard, _) = armed_probe_guard(container.path());
+        let database = &guard.workspace.as_ref().unwrap().database;
+        // Use the wallet opener to create the authorized SQLite file, then
+        // populate only the tables the post-sync activity check reads.
+        drop(
+            crate::workspace::open_wallet_db(database, consensus_network(ZeckNetwork::Mainnet))
+                .unwrap(),
+        );
+        let conn = rusqlite::Connection::open(database).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sapling_received_notes (id INTEGER PRIMARY KEY);
+             CREATE TABLE orchard_received_notes (id INTEGER PRIMARY KEY);
+             CREATE TABLE ironwood_received_notes (id INTEGER PRIMARY KEY);
+             CREATE TABLE transparent_received_outputs (id INTEGER PRIMARY KEY);",
+        )
+        .unwrap();
+        assert!(!check_probe_activity(database).unwrap());
+
+        conn.execute("INSERT INTO ironwood_received_notes VALUES (1)", [])
+            .unwrap();
+        assert!(check_probe_activity(database).unwrap());
     }
 
     #[test]

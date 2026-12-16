@@ -2,8 +2,8 @@ use std::str::FromStr;
 
 use zcash_address::unified::{self, Encoding};
 use zcash_address::ZcashAddress;
+use zcash_keys::address::UnifiedAddress;
 use zcash_protocol::consensus::NetworkType;
-use zcash_protocol::PoolType;
 
 use crate::{
     error::{ZeckError, ZeckResult},
@@ -25,10 +25,34 @@ fn network_type_label(net: NetworkType) -> &'static str {
     }
 }
 
+// The NU8 SDK accepts all-uppercase Bech32m. Argos reviews and displays
+// Unified Addresses in the canonical lowercase encoding only.
+fn check_recovery_address(address: &str, ua: &unified::Address) -> Result<(), String> {
+    use unified::{Container, MetadataItem};
+
+    // A direct sweep pays the decoded receiver and a durable retry only has
+    // the signed bytes. Neither preserves the recipient's expiry metadata.
+    if ua.metadata_items().iter().any(|m| {
+        matches!(
+            m,
+            MetadataItem::ExpiryHeight(_) | MetadataItem::ExpiryTime(_)
+        )
+    }) {
+        return Err(
+            "recovery requires a Unified Address without an expiry height or time".to_owned(),
+        );
+    }
+    if address.bytes().any(|c| c.is_ascii_uppercase()) {
+        Err("use the lowercase Unified Address from the receiving wallet".to_owned())
+    } else {
+        Ok(())
+    }
+}
+
 /// Validates a sweep destination against the scan's network.
 ///
-/// The destination must be a Unified Address with an Orchard or Sapling
-/// receiver, and its network (recovered from the UA's network-unique HRP) must
+/// Require a Unified Address with an Orchard, Sapling or PQ P2SH receiver.
+/// Its network (recovered from the UA's network-unique HRP) must
 /// match the scan's network. Mismatches are rejected up front with
 /// [`ZeckError::WrongNetwork`] rather than surfacing later as an opaque
 /// proposal-construction error.
@@ -36,25 +60,23 @@ pub fn validate_destination_address(
     address: &str,
     network: ZeckNetwork,
 ) -> ZeckResult<AddressInfo> {
-    let parsed = ZcashAddress::from_str(address)
+    validated_destination(address, network).map(|(info, _)| info)
+}
+
+fn validated_destination(
+    address: &str,
+    network: ZeckNetwork,
+) -> ZeckResult<(AddressInfo, UnifiedAddress)> {
+    ZcashAddress::from_str(address)
         .or_else(|_| ZcashAddress::try_from_encoded(address))
         .map_err(|err| ZeckError::InvalidAddress(err.to_string()))?;
-
-    let has_orchard = parsed.can_receive_as(PoolType::ORCHARD);
-    let has_sapling = parsed.can_receive_as(PoolType::SAPLING);
-    let has_transparent = parsed.can_receive_as(PoolType::TRANSPARENT);
 
     // `unified::Address::decode` recovers the address's network from its HRP.
     // UA HRPs are network-unique, so this also correctly rejects regtest
     // addresses on a mainnet or testnet scan.
-    let decoded = unified::Address::decode(address);
-    let is_unified = decoded.is_ok();
-
-    if !is_unified {
-        return Err(ZeckError::DestinationMustBeUnified);
-    }
-
-    let (address_net, _, _) = decoded.expect("is_unified implies decode succeeded");
+    let (address_net, _, container) =
+        unified::Address::decode(address).map_err(|_| ZeckError::DestinationMustBeUnified)?;
+    check_recovery_address(address, &container).map_err(ZeckError::InvalidAddress)?;
     let expected_net = network_type(network);
 
     // The regtest harness derives destinations under regtest parameters, so
@@ -77,20 +99,77 @@ pub fn validate_destination_address(
         });
     }
 
-    let destination_ok = has_orchard || has_sapling;
+    // Validate every known receiver before choosing one. In particular a
+    // damaged Orchard receiver must never cause a public PQ fallback.
+    let ua = UnifiedAddress::try_from(container)
+        .map_err(|err| ZeckError::MalformedReceiver(err.to_owned()))?;
+    let has_orchard = ua.orchard().is_some();
+    let has_sapling = ua.sapling().is_some();
+    let has_pq_p2sh = ua.pq_p2sh().is_some();
+    let has_transparent = ua.has_transparent();
+    let destination_ok = has_orchard || has_sapling || has_pq_p2sh;
 
     if !destination_ok {
         return Err(ZeckError::UnsupportedDestination);
     }
 
-    Ok(AddressInfo {
+    let info = AddressInfo {
         encoded: address.to_owned(),
-        is_unified,
+        is_unified: true,
         has_orchard,
         has_sapling,
         has_transparent,
+        has_pq_p2sh,
         destination_ok,
-    })
+    };
+    if let Some(receiver) = ua.pq_p2sh().filter(|_| info.selects_pq_p2sh()) {
+        check_pq_protocol(receiver)?;
+    }
+    Ok((info, ua))
+}
+
+/// Direct sweeps cannot create Sapling value from NU8. ZIP 273 prefers
+/// the Orchard receiver (paid via Ironwood) over a public PQ payment.
+pub(crate) fn nu8_receiver(
+    destination: &str,
+    network: ZeckNetwork,
+) -> ZeckResult<crate::transparent_recovery::TransparentRecipient> {
+    use crate::transparent_recovery::TransparentRecipient;
+    let (_, ua) = validated_destination(destination, network)?;
+    if let Some(address) = ua.orchard() {
+        return Ok(TransparentRecipient::Ironwood(*address));
+    }
+    let receiver = ua.pq_p2sh().copied().ok_or_else(|| {
+        ZeckError::InvalidAddress(
+            "use a Unified Address with an Orchard receiver for Ironwood or a post-quantum transparent receiver from NU8".to_owned(),
+        )
+    })?;
+    Ok(TransparentRecipient::PqP2sh(receiver))
+}
+
+pub(crate) fn check_pq_protocol(receiver: &unified::PqP2shReceiver) -> ZeckResult<()> {
+    // ZIP 273 permits decoding future schemes. The pinned V7 consensus
+    // checker and PCZT creator can only construct format 0 / Bonsai today.
+    // Check the selected output here before authorizing even a shielding fee.
+    if receiver.scheme() != unified::PqScheme::BONSAI {
+        return Err(ZeckError::TransactionBuild(
+            "the selected post-quantum output scheme is not active under NU8".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Enforce the same ZIP 273 relay floor as SDK send-max on every output,
+/// including direct sweeps and batches constructed after input selection.
+pub(crate) fn check_pq_amount(value: u64) -> ZeckResult<()> {
+    use zcash_primitives::transaction::fees::transparent::PQ_OUTPUT_DUST_THRESHOLD;
+    let minimum = u64::from(PQ_OUTPUT_DUST_THRESHOLD);
+    if value < minimum {
+        return Err(ZeckError::BelowDustThreshold(format!(
+            "the post-quantum output of {value} zatoshis is below the relay minimum of {minimum} zatoshis"
+        )));
+    }
+    Ok(())
 }
 
 /// The Sapling receiver of a destination address, if it has one.
@@ -129,6 +208,10 @@ pub fn find_sapling_receiver(
 
     let parsed = ZcashAddress::try_from_encoded(destination)
         .map_err(|err| ReceiverLookupError::NotAnAddress(err.to_string()))?;
+
+    if let Ok((_, _, ua)) = unified::Address::decode(destination) {
+        check_recovery_address(destination, &ua).map_err(ReceiverLookupError::NotAnAddress)?;
+    }
 
     struct Found(SaplingReceiver);
     impl TryFromAddress for Found {
@@ -217,6 +300,50 @@ mod tests {
     }
 
     #[test]
+    fn pq_destination_enforces_network_and_only_checks_the_selected_output_scheme() {
+        use unified::{Address, Container, PqP2shReceiver, PqScheme, Receiver, Revision, Uitem};
+        let (_, _, fixture) = Address::decode(UA_ORCHARD_SAPLING).unwrap();
+        let destination = |scheme, orchard| {
+            let pq = PqP2shReceiver::from_parts(scheme, [0x5a; 32]);
+            let mut items = vec![Uitem::Data(Receiver::PqP2sh(pq))];
+            if orchard {
+                items.extend(
+                    fixture
+                        .items()
+                        .into_iter()
+                        .filter(|r| matches!(r, Receiver::Orchard(_)))
+                        .map(Uitem::Data),
+                );
+            }
+            Address::try_from_items(Revision::R2, items)
+                .unwrap()
+                .encode(&NetworkType::Main)
+        };
+        let network = ZeckNetwork::Mainnet;
+        let pq = destination(PqScheme::BONSAI, false);
+        let info = validate_destination_address(&pq, network).unwrap();
+        assert!(info.has_transparent && info.selects_pq_p2sh());
+        assert!(matches!(
+            validate_destination_address(&pq, ZeckNetwork::Testnet),
+            Err(ZeckError::WrongNetwork { .. })
+        ));
+        let future = PqScheme::from_u8(0xff);
+        assert!(
+            matches!(validate_destination_address(&destination(future, false), network),
+            Err(ZeckError::TransactionBuild(reason)) if reason.contains("scheme"))
+        );
+        let mixed = destination(future, true);
+        let info = validate_destination_address(&mixed, network).unwrap();
+        assert!(info.has_pq_p2sh && !info.selects_pq_p2sh());
+        assert!(matches!(
+            nu8_receiver(&mixed, network),
+            Ok(crate::transparent_recovery::TransparentRecipient::Ironwood(
+                _
+            ))
+        ));
+    }
+
+    #[test]
     fn transparent_address_rejected() {
         // t1 address — not a unified address at all
         let err = validate_destination_address(
@@ -274,13 +401,49 @@ mod tests {
     }
 
     #[test]
+    fn revision_two_recipient_expiry_cannot_be_lost_during_recovery() {
+        use unified::{Address, Container, MetadataItem, Revision, Uitem};
+        let (_, _, ua) = Address::decode(UA_ORCHARD_SAPLING).unwrap();
+        let network = ZeckNetwork::Mainnet;
+        for expiry in [
+            None,
+            Some(MetadataItem::ExpiryHeight(1)),
+            Some(MetadataItem::ExpiryTime(1)),
+            Some(MetadataItem::ExpiryTime(u64::MAX)),
+        ] {
+            let mut items = ua.items_as_parsed().to_vec();
+            let expiring = expiry.is_some();
+            items.extend(expiry.map(Uitem::Metadata));
+            let destination = Address::try_from_items(Revision::R2, items)
+                .unwrap()
+                .encode(&NetworkType::Main);
+            assert_eq!(
+                validate_destination_address(&destination, network).is_err(),
+                expiring
+            );
+            for target in [3_684_999, 3_685_000] {
+                let result = crate::transparent_recovery::validate_transparent_destination(
+                    &destination,
+                    network,
+                    target,
+                );
+                if expiring {
+                    assert!(result.unwrap_err().to_string().contains("expiry"));
+                } else {
+                    result.unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
     fn upper_case_unified_address_rejected() {
-        // R-A7: Bech32m is case-sensitive (case-mixing within the payload is
-        // explicitly disallowed). Upper-casing a valid UA must not round-trip
-        // back to the same address.
+        // R-A7: Argos accepts only the canonical lowercase spelling.
         let upper = UA_ORCHARD_SAPLING.to_ascii_uppercase();
-        // Skip if the test UA happens to already be uppercase (impossible for
-        // a `u1…` prefix, defensive).
+        assert!(matches!(
+            find_sapling_receiver(&upper, ZeckNetwork::Mainnet),
+            Err(ReceiverLookupError::NotAnAddress(_))
+        ));
         assert!(upper.starts_with("U1"));
         let err = validate_destination_address(&upper, ZeckNetwork::Mainnet).unwrap_err();
         assert!(matches!(err, ZeckError::InvalidAddress(_)), "got {err:?}");

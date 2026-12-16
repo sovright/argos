@@ -113,11 +113,11 @@ deny = [
 ]
 
 # ── Sources ──────────────────────────────────────────────────────────────────
-# We resolve every dependency from crates.io. No git, no alternate registries.
-# This is enforced because the project has no git or alternate-registry deps
-# today (verified by inspection of Cargo.toml).
+# The published wallet crates predate NU8. The only Git source permitted
+# during this transition is the upstream SDK, pinned by commit in Cargo.toml.
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+required-git-spec = "rev"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+allow-git = ["https://github.com/zcash/librustzcash"]

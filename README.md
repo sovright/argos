@@ -25,7 +25,7 @@ Argos now includes the major recovery phases end to end:
 - ZecWallet Lite-compatible Sapling, Orchard, and transparent derivation
 - Unified-address destination validation
 - Persisted recovery workspaces under random per-session subdirectories of `--data-dir` / the GUI workspace directory field
-- `zcash_client_sqlite`-backed compact-block sync for authoritative transparent, Sapling, and Orchard balances
+- `zcash_client_sqlite`-backed compact-block sync for legacy transparent, Sapling, Orchard and Ironwood balances
 - Shared scan/sweep command surface for the CLI and GUI
 - Real sweep planning with ZIP 317 fee estimation, memo support, and max-fee guards
 - Real shielding/sweep transaction construction and broadcast through `lightwalletd`
@@ -137,18 +137,36 @@ argos --sapling-key-file sapling-keys.txt sweep --destination u1... --dry-run
 Viewing keys such as `zxviews…` are rejected: they can reveal balances but
 cannot authorize the sweep Argos is promising.
 
-## Supported recovery at NU7
+## Recovery across NU8
 
-Argos binds reviewed sweeps to the consensus branch and rechecks network tip,
-transaction version, expiry and shielded bundle limits before submission or
-retry. Large supported sweeps are split into bounded transactions; retain every
-reported transaction ID until its outcome is known. An unknown broadcast
-outcome stops later recovery work.
+**NU8 support is under qualification.** See the [test evidence and release
+blockers](docs/qualification/nu8-supported-recovery.md) before using this branch.
 
-The NU7 qualification suite covers encoding, schedules, database migration and
-a separate local block/proxy boundary. A funded rehearsal of supported sweeps
-and imported Sapling PCZT remains a release gate; see
-[qualification details](docs/qualification/nu7-supported-recovery.md).
+Use a fresh lowercase Unified Address without an expiry. After NU8 activation,
+Argos can send recovered funds to either of these destinations.
+
+- **Shielded** — Argos pays an Orchard receiver through Ironwood. It prefers
+  this receiver even when the address also contains a post-quantum receiver.
+  A Sapling-only destination can still receive a Sapling-only spend.
+- **Post-quantum transparent** — To receive a [ZIP 273](https://zips.z.cash/zip-0273)
+  payment, use a Unified Address with only a Bonsai PQ P2SH receiver.
+  The **amount and receiver are public**. Multiple payments to the same
+  receiver can be linked. Omit the memo, which transparent outputs cannot carry.
+  Check the destination and the net amount before confirming.
+
+Before NU8, direct sweeps of imported transparent funds need a Sapling receiver.
+For HD shielding, let the first transaction mine, then rescan and review the
+final send.
+
+Argos checks the branch, version, fees and shielded bundle limits when preparing
+a sweep. It rechecks the signed transaction against the next block before
+submission or retry. A change in consensus rules can require a new review.
+Keep all reported transaction IDs until their outcomes are known. An unknown
+broadcast outcome stops later recovery work.
+
+The combined Orchard and Ironwood figure uses the existing `orchard_zatoshis`
+report field. This recovery flow does not derive or spend post-quantum
+transparent keys. A zero result cannot rule out funds held under those keys.
 
 ## Sprout after NU7
 
@@ -243,7 +261,10 @@ Each release also publishes a `SHA256SUMS` manifest. This is a convenience check
 
 ## Development
 
+Use Rust 1.91 or later. Keep the project build flags consistent.
+
 ```bash
+export RUSTFLAGS='' CARGO_INCREMENTAL=0
 cargo fmt
 cargo test -p argos-core
 cargo check --workspace

@@ -35,7 +35,7 @@ use tracing_subscriber::EnvFilter;
     long_about = "Argos recovers funds from ZecWallet Lite seeds and wallet files, zcashd \
                   wallet.dat files, and standalone Sapling spending keys.\n\
                   It scans the Zcash blockchain through lightwalletd and sweeps recovered \
-                  funds to a modern shielded address.",
+                  funds to a supported Unified Address.",
     version
 )]
 // Every flag here is `global` so it parses on either side of the
@@ -267,10 +267,14 @@ enum Commands {
 
     /// Scan and then sweep recovered funds to a Unified Address.
     Sweep {
-        /// Destination Unified Address (must include an Orchard or Sapling
-        /// receiver). Transparent funds from a wallet file with no seed phrase
-        /// are swept into Sapling, so that destination needs a Sapling
-        /// receiver.
+        /// Destination Unified Address with an Orchard, Sapling, or supported
+        /// post-quantum transparent receiver. Use lowercase and choose an
+        /// address without an expiry. A post-quantum transparent output reveals
+        /// the destination and amount on-chain and cannot carry a memo.
+        /// Direct sweeps of imported transparent funds to shielded destinations
+        /// use a Sapling receiver before NU8 and an Orchard receiver for Ironwood
+        /// from NU8 onward.
+        /// Before NU8, a transparent-only wallet can also use a Sapling address.
         #[arg(long)]
         destination: String,
 
@@ -279,7 +283,7 @@ enum Commands {
         /// Lite wallet whose seed could be decrypted); without --memo, that
         /// sweep still writes the memo "Argos recovery". Any other source
         /// sends no memo at all, so the sweep refuses one rather than drop
-        /// it.
+        /// it. Omit --memo when using a post-quantum transparent destination.
         #[arg(long)]
         memo: Option<String>,
 
@@ -567,6 +571,9 @@ async fn run_reconcile(
     Ok(())
 }
 
+const PQ_DESTINATION_NOTICE: &str = "A post-quantum transparent output reveals the destination \
+    and amount on-chain and cannot carry a memo.";
+
 fn print_reconciled_transaction(result: &argos_core::reconciliation::ReconciledTransaction) {
     println!("  Transaction  {}", result.txid);
     println!("  Status       {:?}", result.status);
@@ -613,7 +620,7 @@ async fn run_transparent_sweep(
     }
     // Report before deciding, so a dry run and a real sweep show the user
     // the same numbers.
-    let quote = quote_transparent_only(keys, network, lightwalletd_url).await?;
+    let quote = quote_transparent_only(keys, network, lightwalletd_url, destination).await?;
     let report = quote.report();
     print_transparent_report(report);
 
@@ -631,7 +638,13 @@ async fn run_transparent_sweep(
     if let Some(cap) = max_fee {
         println!("  Fee ceiling        {}", format_zec(cap));
     }
-    println!("All transparent funds above would be swept into a single shielded (Sapling) output.");
+    println!(
+        "All transparent funds above would be swept into a single {} output.",
+        quote.pool_label()
+    );
+    if quote.is_pq_p2sh() {
+        println!("Warning: {PQ_DESTINATION_NOTICE}");
+    }
 
     if dry_run {
         println!();
@@ -715,6 +728,20 @@ fn transparent_sweep_review(plan: &TransparentSweepPlan, destination: &str) -> S
         format_zec(plan.output_zatoshis),
         destination,
     )
+}
+
+fn refuse_memo_for_pq_destination(
+    destination: &str,
+    network: ZeckNetwork,
+    memo: Option<&str>,
+) -> Result<()> {
+    if memo.is_some_and(|memo| !memo.trim().is_empty())
+        && validate_destination_address(destination, network)
+            .is_ok_and(|info| info.selects_pq_p2sh())
+    {
+        bail!("Omit --memo. {PQ_DESTINATION_NOTICE}");
+    }
+    Ok(())
 }
 
 fn transparent_sweep_fee_cap(max_fee: Option<u64>, plan: &TransparentSweepPlan) -> u64 {
@@ -1303,11 +1330,12 @@ async fn main() -> Result<()> {
         ..
     } = &cli.command
     {
+        refuse_memo_for_pq_destination(destination, network, memo.as_deref())?;
         if seed_phrase.is_none() {
             argos_core::refuse_memo_without_seed(memo.as_deref())?;
-            // With a mnemonic, transparent keys may overlap discovered HD
-            // receivers. The core sweep checks any remaining direct leg
-            // after scanning; only a seedless source is certain here.
+            // Check that a seedless wallet's destination has a candidate
+            // receiver. The sweep checks which receiver it can pay at the
+            // next block, after resolving any overlap with HD receivers.
             if let Some(source) = imported.as_ref() {
                 argos_core::transparent_recovery::refuse_destination_the_transparent_leg_cannot_reach(
                     source.keys(),
@@ -1523,9 +1551,15 @@ async fn main() -> Result<()> {
             let birthday = birthday.expect("sweep command requires birthday");
             let address = validate_destination_address(&destination, network)?;
             println!(
-                "Destination: Unified Address (Orchard={}, Sapling={}, Transparent={})",
-                address.has_orchard, address.has_sapling, address.has_transparent
+                "Destination: Unified Address (Orchard={}, Sapling={}, Transparent={}, PQ-P2SH={})",
+                address.has_orchard,
+                address.has_sapling,
+                address.has_transparent,
+                address.has_pq_p2sh
             );
+            if address.selects_pq_p2sh() {
+                println!("Warning: {PQ_DESTINATION_NOTICE}");
+            }
 
             if dry_run {
                 println!();
@@ -2200,7 +2234,7 @@ fn scan_summary_line(phase: ScanPhase, account_totals: &[u64], error: Option<&st
                 .iter()
                 .fold(0u64, |sum, v| sum.saturating_add(*v));
             format!(
-                "Scan finished: {} account(s), {} in total (Sapling, Orchard and transparent). \
+                "Scan finished: {} account(s), {} in total (Sapling, Orchard, Ironwood and transparent). \
                  Full results were written to stdout.",
                 account_totals.len(),
                 format_zec(total)
@@ -2255,13 +2289,13 @@ fn print_scan_result(progress: &argos_core::ScanProgress) {
 
     println!();
     println!(
-        "{:<8}  {:>16}  {:>16}  {:>16}  Status",
-        "Account", "Sapling", "Orchard", "Transparent"
+        "{:<8}  {:>16}  {:>18}  {:>16}  Status",
+        "Account", "Sapling", "Orchard + Ironwood", "Transparent"
     );
     println!("{}", "─".repeat(80));
     for account in &progress.accounts {
         println!(
-            "{:<8}  {:>16}  {:>16}  {:>16}  {}",
+            "{:<8}  {:>16}  {:>18}  {:>16}  {}",
             account.account_index,
             format_zec(account.sapling_zatoshis),
             format_zec(account.orchard_zatoshis),
@@ -2271,7 +2305,7 @@ fn print_scan_result(progress: &argos_core::ScanProgress) {
     }
     println!("{}", "─".repeat(80));
     let total: u64 = progress.accounts.iter().map(|a| a.total_zatoshis).sum();
-    println!("{:<8}  {:>52}  Total: {}", "", "", format_zec(total));
+    println!("{:<8}  {:>54}  Total: {}", "", "", format_zec(total));
     println!();
     for account in &progress.accounts {
         if account.total_zatoshis > 0 {
@@ -2321,6 +2355,12 @@ fn print_sweep_preview(proposal: &SweepProposal) {
         format_zec(proposal.total_send_zatoshis)
     );
     println!("  Fee:         {}", format_zec(proposal.total_fee_zatoshis));
+    if proposal.total_donation_zatoshis > 0 {
+        println!(
+            "  Donation:    {}",
+            format_zec(proposal.total_donation_zatoshis)
+        );
+    }
     println!(
         "  Net receive: {}",
         format_zec(proposal.net_received_zatoshis)
@@ -2331,15 +2371,30 @@ fn print_sweep_preview(proposal: &SweepProposal) {
         println!("  Transactions:");
         for tx in &proposal.transactions {
             let memo = tx.memo.as_deref().unwrap_or("—");
+            let is_destination_payment =
+                tx.kind == argos_core::models::ProposedTxKind::SweepShielded;
+            let is_pq_payment = proposal.destination_is_pq_p2sh && is_destination_payment;
+            let net_zatoshis = if is_destination_payment {
+                tx.net_zatoshis.saturating_sub(tx.donation_zatoshis)
+            } else {
+                tx.net_zatoshis
+            };
+            let kind = if is_pq_payment {
+                "Sweep to transparent PQ-P2SH".to_owned()
+            } else {
+                format!("{:?}", tx.kind)
+            };
             println!(
-                "    account {:>3}  {:?}  gross={}  fee={}  net={}  memo={}",
+                "    account {:>3}  {kind}  gross={}  fee={}  net={}  memo={}",
                 tx.source_account,
-                tx.kind,
                 format_zec(tx.gross_zatoshis),
                 format_zec(tx.fee_zatoshis),
-                format_zec(tx.net_zatoshis),
+                format_zec(net_zatoshis),
                 memo,
             );
+            if is_pq_payment {
+                println!("      Public destination: {}", tx.destination);
+            }
         }
     }
 
@@ -2504,6 +2559,24 @@ mod tests {
 
     fn artifact_data_dir(outer: &Path) -> PathBuf {
         outer.join("artifact-data")
+    }
+
+    #[test]
+    fn custom_memo_is_refused_only_for_a_pq_transparent_destination() {
+        // Mainnet Unified Addresses with a synthetic Bonsai receiver ([0x5a; 32]);
+        // the second also has an Orchard receiver and remains shielded.
+        let pq_only = "tu1uqdefjld3tddgknxqtey0q9mgy5wssn0gfhmd669wuwcejr8ne04xfm3a9upkvgfgp9tpaq6n2rys0wd7su3q5n6";
+        let mixed = "tu1hnn668j02nnqpz4ef623yr23wqdgq50laxt2xshpkg59gxkjz3jk6j7nyjwh7j3flff2dte3wnvugf99h836ukvp5kdf9sp3aknuyze2mtqrxaelh0p822t80rgsws08yht7582lf46p9n0k3epnnse7rguza8p7";
+        let network = ZeckNetwork::Mainnet;
+        let err = refuse_memo_for_pq_destination(pq_only, network, Some("deposit id"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Omit --memo"), "{err}");
+        assert!(err.contains("destination and amount on-chain"), "{err}");
+        assert!(refuse_memo_for_pq_destination(pq_only, network, None).is_ok());
+        let mixed_info = validate_destination_address(mixed, network).unwrap();
+        assert!(mixed_info.has_pq_p2sh && mixed_info.has_orchard);
+        assert!(refuse_memo_for_pq_destination(mixed, network, Some("deposit id")).is_ok());
     }
 
     #[test]

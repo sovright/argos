@@ -350,6 +350,9 @@ function flowHarness() {
   const forgetStart = source.indexOf("function forgetLoadedWalletFile(");
   const forgetEnd = source.indexOf("function renderWalletCaveatBanners(", forgetStart);
   vm.runInContext(source.slice(forgetStart, forgetEnd), context);
+  const destinationStart = source.indexOf("function selectsPqDestination(");
+  const destinationEnd = source.indexOf("async function validateDestination(", destinationStart);
+  vm.runInContext(source.slice(destinationStart, destinationEnd), context);
   return { $, state, context, events, documentEvents, calls, chips };
 }
 

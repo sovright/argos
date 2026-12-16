@@ -24,10 +24,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust 1.89
+      - name: Install Rust 1.91
         uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master@2026-05-27
         with:
-          toolchain: "1.89"
+          toolchain: "1.91"
           components: clippy
 
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
@@ -69,10 +69,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust 1.89
+      - name: Install Rust 1.91
         uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master@2026-05-27
         with:
-          toolchain: "1.89"
+          toolchain: "1.91"
           targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
@@ -172,10 +172,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust 1.89
+      - name: Install Rust 1.91
         uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master@2026-05-27
         with:
-          toolchain: "1.89"
+          toolchain: "1.91"
 
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
 
@@ -199,10 +199,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust 1.89
+      - name: Install Rust 1.91
         uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master@2026-05-27
         with:
-          toolchain: "1.89"
+          toolchain: "1.91"
 
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
 
@@ -219,12 +219,12 @@ jobs:
             protobuf-compiler
 
       - name: cargo test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       # Runs the local fake-lightwalletd tests. Real-node cases remain ignored
       # unless a provisioned regtest harness is explicitly supplied.
       - name: cargo test (local argos-network integration)
-        run: cargo test -p argos-core --features argos-network --locked --test regtest_integration --test nu7_readiness
+        run: cargo test -p argos-core --features argos-network --locked --test regtest_integration --test nu7_readiness --test nu8_readiness
 
       - name: Install Node for GUI interaction tests
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -255,10 +255,10 @@ jobs:
 
       # This action has no release tag for the reviewed 2026-03-27 commit.
       # Keep the immutable pin; the requested Rust version is explicit below.
-      - name: Install Rust 1.89
+      - name: Install Rust 1.91
         uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
         with:
-          toolchain: "1.89"
+          toolchain: "1.91"
 
       # Reviewed 2026-03-12 commit; the moving v2 tag has since advanced.
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
@@ -324,12 +324,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust 1.89
+      - name: Install Rust 1.91
         uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master@2026-05-27
         with:
-          toolchain: "1.89"
+          toolchain: "1.91"
 
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+
+      - name: Check pinned wallet SDK sources and third-party policy
+        run: python3 scripts/check-nu8-sdk.py
 
       # Use the same major series librustzcash uses (~0.10).
       - run: cargo install cargo-vet --version "~0.10" --locked

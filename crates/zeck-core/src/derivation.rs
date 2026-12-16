@@ -1,11 +1,11 @@
 use bip0039::{English, Error as Bip39Error, Language, Mnemonic};
 use secrecy::{ExposeSecret, Secret, SecretString};
 use zcash_address::unified::{Address as UnifiedAddress, Encoding, Receiver};
-use zcash_keys::{encoding::AddressCodec, keys::sapling};
-use zcash_protocol::consensus::{MAIN_NETWORK, TEST_NETWORK};
-use zcash_transparent::keys::{
+use zcash_keys::keys::transparent::{
     AccountPrivKey, IncomingViewingKey, NonHardenedChildIndex, TransparentKeyScope,
 };
+use zcash_keys::{encoding::AddressCodec, keys::sapling};
+use zcash_protocol::consensus::{MAIN_NETWORK, TEST_NETWORK};
 use zeroize::Zeroizing;
 use zip32::AccountId;
 
@@ -162,8 +162,8 @@ fn derive_account(
     index: u32,
     network: ZeckNetwork,
     seed: &[u8; 64],
-    external_ivk: &zcash_transparent::keys::ExternalIvk,
-    internal_ivk: &zcash_transparent::keys::InternalIvk,
+    external_ivk: &zcash_keys::keys::transparent::ExternalIvk,
+    internal_ivk: &zcash_keys::keys::transparent::InternalIvk,
 ) -> ZeckResult<DerivedAccount> {
     let zip32_index = AccountId::try_from(index)
         .map_err(|_| ZeckError::InvalidConfig(format!("account index {index} is out of range")))?;

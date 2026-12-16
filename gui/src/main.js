@@ -1254,6 +1254,12 @@ $("birthday-estimate").addEventListener("click", async () => {
   }
 });
 
+function selectsPqDestination(info) {
+  return info.has_pq_p2sh && !info.has_orchard && !info.has_sapling;
+}
+
+const PQ_DESTINATION_NOTICE = "A post-quantum transparent output reveals the destination and amount on-chain and cannot carry a memo.";
+
 async function validateDestination() {
   const address = $("destination-input").value.trim();
   if (!address) {
@@ -1261,14 +1267,21 @@ async function validateDestination() {
     return;
   }
   try {
-    const info = await invoke("validate_address", { address, network: $("network-select").value });
+    const network = $("network-select").value;
+    const info = await invoke("validate_address", { address, network });
+    if (address !== $("destination-input").value.trim() || network !== $("network-select").value) return;
     if (!info.destination_ok) {
-      setStatus("config-status", "✗ Address must have an Orchard or Sapling receiver.", "error");
+      setStatus("config-status", "✗ Address must have a supported recovery receiver.", "error");
+    } else if (selectsPqDestination(info)) {
+      setStatus("config-status", `Valid Unified Address with a post-quantum transparent receiver. ${PQ_DESTINATION_NOTICE}`, "");
     } else {
-      const pools = [info.has_orchard && "Orchard", info.has_sapling && "Sapling"]
+      const pools = [info.has_orchard && "Orchard", info.has_sapling && "Sapling", info.has_pq_p2sh && "Post-quantum transparent"]
         .filter(Boolean)
         .join(" + ");
-      setStatus("config-status", `✓ Valid Unified Address — receivers: ${pools}`, "success");
+      const nu8 = info.has_orchard
+        ? "Ironwood uses the Orchard receiver from NU8 onward."
+        : "Shielded sweeps of transparent funds require an Orchard receiver from NU8 onward.";
+      setStatus("config-status", `✓ Valid Unified Address — receivers: ${pools}. ${nu8}`, "success");
     }
   } catch (err) {
     setStatus("config-status", `✗ ${err}`, "error");
@@ -1351,9 +1364,13 @@ go back and provide one.",
 
   try {
     const info = await invoke("validate_address", { address, network: $("network-select").value });
-    if (generation !== state.scanAuthorityGeneration) return;
+    if (generation !== state.scanAuthorityGeneration || address !== $("destination-input").value.trim()) return;
     if (!info.destination_ok) {
-      setStatus("config-status", "✗ Address must have an Orchard or Sapling receiver.", "error");
+      setStatus("config-status", "✗ Address must have a supported recovery receiver.", "error");
+      return;
+    }
+    if (selectsPqDestination(info) && $("sweep-memo").value.trim()) {
+      setStatus("config-status", `Remove the recovery memo to continue. ${PQ_DESTINATION_NOTICE}`, "error");
       return;
     }
   } catch (err) {
@@ -1447,8 +1464,8 @@ go back and provide one.",
           sapling_keys: typedSaplingKeys,
           // Checked against the key source before the scan starts.
           sweep_memo: state.memo,
-          // Checked before the scan: a seedless sweep's transparent leg
-          // cannot pay an Orchard-only address.
+          // Check candidate receivers before scanning. Review checks the
+          // receiver the direct transparent leg can pay at the next block.
           destination: state.destination,
         },
       });
@@ -2175,7 +2192,10 @@ function renderSweepProposal(proposal) {
   tbody.replaceChildren();
 
   proposal.transactions.forEach((tx) => {
-    const kindLabel = tx.kind === "shield_transparent" ? "Shield" : "Sweep";
+    const isShielding = tx.kind === "shield_transparent";
+    const kindLabel = isShielding
+      ? "Shield"
+      : proposal.destination_is_pq_p2sh ? "Sweep to post-quantum transparent" : "Sweep";
     const dest = tx.destination;
     const shortDest =
       dest.length > 26 ? dest.slice(0, 12) + "…" + dest.slice(-10) : dest;
@@ -2195,8 +2215,10 @@ function renderSweepProposal(proposal) {
 
     appendCell(tr, fmt(tx.gross_zatoshis));
     appendCell(tr, fmt(tx.fee_zatoshis));
-    appendCell(tr, fmt(tx.net_zatoshis));
-    appendCell(tr, fmt(tx.donation_zatoshis || 0));
+    const donation = tx.donation_zatoshis ?? 0;
+    const net = isShielding ? tx.net_zatoshis : tx.net_zatoshis - donation;
+    appendCell(tr, fmt(net));
+    appendCell(tr, fmt(donation));
     appendCell(tr, String(tx.memo ?? "—"));
     tbody.appendChild(tr);
   });
@@ -2237,20 +2259,13 @@ function renderSweepProposal(proposal) {
   const donated = proposal.total_donation_zatoshis || 0;
   const preview = $("donate-amount-preview");
   if (donated > 0) {
-    const net = (proposal.net_received_zatoshis || 0) - donated;
     preview.textContent =
-      `Estimated donation: ${fmt(donated)} · Net to you: ${fmt(net)}. ` +
-      "This is an estimate — the donation is computed per-account at the real network fee when the sweep runs, and may be lower (or 0) if your funds are spread across several small accounts. The actual donated amount is shown when the sweep completes.";
+      `Donation in this review: ${fmt(donated)} · Net to you: ${fmt(proposal.net_received_zatoshis)}.`;
   } else if (proposal.donation_note && state.donationEnabled && $("donate-enabled").checked) {
     // This route can never include a donation, whatever the fee.
     preview.textContent = proposal.donation_note;
   } else if (state.donationEnabled && $("donate-enabled").checked && state.scanConfig?.network !== "testnet") {
-    // The proposal estimate uses a fixed ZIP-317 floor; execution uses the
-    // real fee. Right at the donation threshold the two can disagree by a
-    // few thousand zatoshis, so a "below threshold" preview is only a
-    // best-estimate — name that explicitly rather than implying a guarantee.
-    preview.textContent =
-      "Donation is below the minimum threshold at the estimated fee — may be included or skipped at execution time depending on the real ZIP-317 fee. Funds are never at risk either way.";
+    preview.textContent = "This review includes no donation.";
   } else {
     preview.textContent = "";
   }
@@ -3380,7 +3395,11 @@ $("resume-confirm").addEventListener("click", async () => {
     const info = await invoke("validate_address", { address: destination, network: row.network });
     if (!isCurrent()) return;
     if (!info.destination_ok) {
-      setStatus("resume-modal-status", "Destination must have an Orchard or Sapling receiver.", "error");
+      setStatus("resume-modal-status", "Destination must have a supported recovery receiver.", "error");
+      return;
+    }
+    if (selectsPqDestination(info) && memo) {
+      setStatus("resume-modal-status", `Remove the recovery memo to continue. ${PQ_DESTINATION_NOTICE}`, "error");
       return;
     }
     setStatus("resume-modal-status", "Verifying recovery source and resuming…", "");
