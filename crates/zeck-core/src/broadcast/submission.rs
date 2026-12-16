@@ -184,7 +184,7 @@ pub fn classify_send_response(response: &SendResponse) -> SubmissionDisposition 
 
 pub(crate) fn txid_from_raw(raw_tx: &[u8]) -> ZeckResult<TxId> {
     let mut cursor = Cursor::new(raw_tx);
-    // V5/V6 carry their branch in the header. For older transactions the
+    // V5 and later carry their branch in the header. For older transactions the
     // branch supplied here does not affect the serialized transaction ID.
     let parsed = Transaction::read(&mut cursor, BranchId::Nu5).map_err(|err| {
         ZeckError::TransactionBuild(format!("cannot parse persisted transaction: {err}"))
@@ -198,7 +198,7 @@ pub(crate) fn txid_from_raw(raw_tx: &[u8]) -> ZeckResult<TxId> {
 }
 
 /// Check the exact persisted transaction against the candidate next block.
-/// V5/V6 retain their format across upgrades, but their encoded branch binds
+/// V5 and later retain their format across upgrades, but their encoded branch binds
 /// their signatures. Reading old bytes with a new fallback branch cannot
 /// change that encoded authority. This check neither mutates nor rebuilds them.
 pub(crate) fn validate_retry_at_tip(

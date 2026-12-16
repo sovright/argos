@@ -131,7 +131,7 @@
               <h3>Before you start</h3>
               <ul>
                 <li><strong>Your recovery source:</strong> a ZecWallet Lite seed phrase, an original wallet file, or a standalone spending-key backup.</li>
-                <li><strong>A destination Unified Address</strong> (starts with <code>u1…</code>) from a modern wallet such as ZODL or YWallet. Transparent (t1…) and Sapling (zs…) addresses are not accepted.</li>
+                <li><strong>A destination Unified Address</strong> from a modern wallet such as ZODL or YWallet. Choose a non-expiring address with an Orchard receiver. Transparent (t1…) and Sapling (zs…) addresses are not accepted.</li>
                 <li>A stable internet connection. Long scans can reconnect automatically if the server drops — but don't put your machine to sleep mid-scan.</li>
               </ul>
             </div>
@@ -159,7 +159,7 @@
                 <li><strong>Network:</strong> Use Mainnet unless you were testing with play money.</li>
                 <li><strong>Wallet birthday:</strong> The block number when your wallet was created. An earlier birthday is safe but means a longer scan. Use <em>Estimate from date</em> to convert a calendar date, or <em>Auto-detect</em> to probe the blockchain automatically.</li>
                 <li><strong>Accounts to scan:</strong> Most users had just one account. Leaving this at 20 is safe for nearly everyone.</li>
-                <li><strong>Destination address:</strong> Paste your <code>u1…</code> Unified Address here. Click <em>Validate destination</em> to confirm it has an Orchard or Sapling receiver.</li>
+                <li><strong>Destination address:</strong> Paste a Unified Address from your new wallet. Click <em>Validate destination</em> to check its network and receivers.</li>
                 <li><strong>Server:</strong> Leave on <em>Recommended</em> unless you run your own lightwalletd node.</li>
               </ul>
               <p>When you're happy with the settings, click <em>Start Scan</em>.</p>
@@ -167,7 +167,7 @@
 
             <div class="guide-section">
               <h3>Step 4 — Scan</h3>
-              <p>Argos first probes transparent UTXOs (results appear within seconds), then syncs all shielded compact blocks. Seed recovery covers transparent, Sapling, and Orchard; a seedless imported wallet covers its transparent and Sapling keys. Sprout funds are unspendable under NU7 and are excluded from recovery totals.</p>
+              <p>Argos first probes transparent UTXOs (results appear within seconds), then syncs all shielded compact blocks. Seed recovery covers legacy transparent, Sapling, Orchard, and Ironwood funds. It does not check post-quantum transparent addresses. A seedless imported wallet covers its transparent and Sapling keys. Sprout funds are unspendable under NU7 and are excluded from recovery totals.</p>
               <p class="guide-tip">Scans can take anywhere from a few minutes (recent birthday) to several hours (birthday near Sapling activation in 2018). The ETA warms up after about 15 seconds.</p>
               <p>You can cancel and resume at any time. Re-run Argos with the same recovery source, network, birthday, and account settings to pick up from the last saved block. Older workspaces without the current storage protections are preserved but require a fresh scan in a new data directory. Keep the old data and reconcile pending transactions before recovering those funds again.</p>
             </div>
@@ -175,6 +175,7 @@
             <div class="guide-section">
               <h3>Step 5 — Sweep</h3>
               <p>Review the proposed transactions before anything is broadcast. The table shows each account, destination, gross amount, fee, and net received. Imported Sapling accounts and transparent UTXOs may produce separate transactions.</p>
+              <p>Direct sweeps of imported transparent funds go to Sapling before NU8 and to Ironwood through an Orchard receiver from NU8 onward. NU8 closes Sapling to new deposits. You can still recover funds held in Sapling.</p>
               <p>Check the <em>irreversible</em> acknowledgement box, then click <em>Sweep Funds</em>. Transactions are broadcast to the Zcash network — this cannot be undone.</p>
             </div>
 
@@ -500,7 +501,7 @@
             <label class="field span-two">
               <span>Destination address — where to send your recovered ZEC</span>
               <input id="destination-input" type="text" placeholder="u1..." />
-              <small>Must be a Unified Address starting with "u1" from your new wallet (e.g. ZODL or YWallet). Transparent (t1…) and Sapling (zs…) addresses are not accepted.</small>
+              <small>Use a lowercase Unified Address without an expiry. From NU8, transparent funds require an Orchard receiver for Ironwood.</small>
             </label>
             <label class="field span-two">
               <span>Recovery memo (optional)</span>
@@ -598,7 +599,7 @@
                 <tr>
                   <th>Acct</th>
                   <th>Sapling</th>
-                  <th>Orchard</th>
+                  <th>Orchard + Ironwood</th>
                   <th>Transparent</th>
                   <th>Total</th>
                   <th>Status</th>

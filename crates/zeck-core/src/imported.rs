@@ -417,7 +417,7 @@ pub fn register_imported_accounts(
         let pubkey = secp256k1::PublicKey::from_secret_key(imported.secret_key());
         let address = imported.address;
 
-        if !existing.contains_key(&address) {
+        if !existing.contains_key(&address.into()) {
             wallet_db
                 .import_standalone_transparent_pubkey(anchor.wallet_account_id, pubkey)
                 .map_err(|err| {
@@ -779,7 +779,7 @@ mod db_tests {
         // wallet is empty because we never looked at that address.
         for address in &accounts[0].transparent_addresses {
             assert!(
-                receivers.contains_key(address),
+                receivers.contains_key(&(*address).into()),
                 "imported transparent address {address:?} is not a tracked receiver"
             );
         }

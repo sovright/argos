@@ -1,4 +1,4 @@
-//! ZIP 218 transaction limits and lossless batching of recovery proposals.
+//! ZIP 218 transaction limits, ZIP 219 Sapling rules and lossless recovery batching.
 //!
 //! The consensus limits apply to blocks; a transaction must fit by itself.
 //! Counts include builder padding, and transparent inputs do not consume this budget.
@@ -8,10 +8,15 @@ use zcash_client_backend::zip321;
 use zcash_client_backend::{
     fees::{StandardFeeRule, TransactionBalance},
     proposal::{Proposal, ShieldedInputs, Step},
+    wallet::{Note, ReceivedNote},
 };
 use zcash_primitives::transaction::{
-    builder::BundlePadding, components::orchard::bundle_version_for_branch, fees::FeeRule,
-    Transaction,
+    builder::BundlePadding,
+    coinbase,
+    components::orchard::bundle_version_for_branch,
+    fees::{zip317::marginal_fee, FeeRule},
+    zip248::BundleType,
+    Transaction, TxVersion,
 };
 use zcash_protocol::{
     consensus::{BlockHeight, BranchId, NetworkUpgrade, Parameters},
@@ -92,7 +97,45 @@ fn counts<P: Parameters, N>(
     })
 }
 
-pub(crate) fn validate_proposal<P: Parameters, N>(
+fn has_non_sapling_inputs<N>(step: &Step<N>) -> bool {
+    step.input_in_pool(PoolType::TRANSPARENT)
+        || step.input_in_pool(PoolType::ORCHARD)
+        || step.input_in_pool(PoolType::IRONWOOD)
+        || !step.prior_step_inputs().is_empty()
+}
+
+/// The builder pads Sapling spends with outputs even on a full withdrawal.
+/// Isolate them from other inputs to satisfy ZIP 219 including that padding.
+fn mixes_sapling_spends<N>(proposal: &Proposal<StandardFeeRule, N>) -> bool {
+    proposal
+        .steps()
+        .iter()
+        .any(|step| step.input_in_pool(PoolType::SAPLING) && has_non_sapling_inputs(step))
+}
+
+/// ZIP 219's wallet rule applies to requested payments and change, before the
+/// builder pads withdrawals with dummy outputs. The SDK only supports spending
+/// transparent outputs from earlier steps. A balanced step funded solely by
+/// Sapling inputs cannot increase the Sapling pool balance.
+pub(crate) fn validate_zip219<P: Parameters, N>(
+    params: &P,
+    proposal: &Proposal<StandardFeeRule, N>,
+) -> ZeckResult<()> {
+    if params.is_nu_active(NetworkUpgrade::Nu8, proposal.min_target_height().into()) {
+        for step in proposal.steps() {
+            if (step.output_in_pool(PoolType::SAPLING) || step.change_in_pool(PoolType::SAPLING))
+                && has_non_sapling_inputs(step)
+            {
+                return Err(build_error(
+                    "NU8 ZIP 219 requires Sapling payments and change to use only Sapling inputs",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_zip218<P: Parameters, N>(
     params: &P,
     proposal: &Proposal<StandardFeeRule, N>,
 ) -> ZeckResult<()> {
@@ -105,12 +148,50 @@ pub(crate) fn validate_proposal<P: Parameters, N>(
     Ok(())
 }
 
+pub(crate) fn validate_proposal<P: Parameters, N>(
+    params: &P,
+    proposal: &Proposal<StandardFeeRule, N>,
+) -> ZeckResult<()> {
+    validate_zip219(params, proposal)?;
+    if params.is_nu_active(NetworkUpgrade::Nu8, proposal.min_target_height().into())
+        && mixes_sapling_spends(proposal)
+    {
+        return Err(build_error(
+            "NU8 ZIP 219 requires separate batches for padded Sapling spends",
+        ));
+    }
+    validate_zip218(params, proposal)
+}
+
 /// Validate actual serialized bundle sizes, independently of proposal estimates.
 pub(crate) fn validate_transaction<P: Parameters>(
     params: &P,
     target_height: BlockHeight,
     tx: &Transaction,
 ) -> ZeckResult<()> {
+    if params.is_nu_active(NetworkUpgrade::Nu8, target_height) {
+        // Only v7 requires the delta map. Earlier versions can omit a
+        // derivable entry even when valueBalanceSapling is nonzero.
+        let adds_to_sapling = match tx.version() {
+            TxVersion::V7 => tx
+                .value_pool_deltas()
+                .value_delta(BundleType::SAPLING)
+                .is_some_and(|delta| delta.is_negative()),
+            _ => tx.sapling_value_balance().is_negative(),
+        };
+        if adds_to_sapling {
+            return Err(build_error("NU8 ZIP 219 prohibits adding value to Sapling"));
+        }
+        if coinbase::is_coinbase(tx)
+            && tx
+                .sapling_bundle()
+                .is_some_and(|bundle| !bundle.shielded_outputs().is_empty())
+        {
+            return Err(build_error(
+                "NU8 ZIP 219 prohibits Sapling coinbase outputs",
+            ));
+        }
+    }
     if !params.is_nu_active(NetworkUpgrade::Nu7, target_height) {
         return Ok(());
     }
@@ -151,9 +232,48 @@ pub(crate) fn independent_step<N: Clone>(
     .map_err(build_error)
 }
 
+fn balanced_batches<N: Clone>(
+    mut notes: Vec<ReceivedNote<N, Note>>,
+    marginal: u64,
+) -> ZeckResult<Vec<Vec<ReceivedNote<N, Note>>>> {
+    if notes.is_empty() {
+        return Err(build_error("recovery batch has no selected notes"));
+    }
+    // A batch with 298 notes plus the mandatory two Sapling outputs fits the
+    // Sapling budget. Other pools' padded outputs still fit the global budget.
+    // Balance batch lengths to avoid leaving an uneconomic one-note tail.
+    let batch_count = notes.len().div_ceil(SAPLING_IO_LIMIT - 2);
+    let batch_size = notes.len() / batch_count;
+    let larger_batches = notes.len() % batch_count;
+    // Distribute fee-paying value, not just note counts. Contiguous chunks
+    // can strand near-marginal notes in a batch with no value for output
+    // padding even when the complete wallet can pay every batch's fees.
+    // Stable value ordering and index tie-breaks make review deterministic.
+    notes.sort_by_key(|note| std::cmp::Reverse(u64::from(note.note().value())));
+    let mut batches = vec![Vec::new(); batch_count];
+    let mut available = std::collections::BinaryHeap::new();
+    for index in 0..batch_count {
+        available.push(std::cmp::Reverse((0u64, 0usize, index)));
+    }
+    for note in notes {
+        let std::cmp::Reverse((surplus, count, index)) = available
+            .pop()
+            .expect("batch capacity covers every selected note");
+        let surplus = surplus
+            .checked_add(u64::from(note.note().value()).saturating_sub(marginal))
+            .ok_or_else(|| build_error("batch fee-paying value overflow"))?;
+        batches[index].push(note);
+        let capacity = batch_size + usize::from(index < larger_batches);
+        if count + 1 < capacity {
+            available.push(std::cmp::Reverse((surplus, count + 1, index)));
+        }
+    }
+    Ok(batches)
+}
+
 /// Split a send-max proposal into disjoint, independently spendable transactions.
 /// Every selected note is retained. The quoted fee is the sum of all batch fees.
-/// Splitting is only required at NU7, and never imposes a transparent-input cap.
+/// NU7 limits padded counts. NU8 also separates padded Sapling spends.
 /// Send-max has no change; an optional donation is apportioned from the reduced
 /// net amount after the additional transaction fees, preserving its fraction.
 pub(crate) fn bound_send_max<P: Parameters, N: Clone>(
@@ -161,9 +281,12 @@ pub(crate) fn bound_send_max<P: Parameters, N: Clone>(
     proposal: Proposal<StandardFeeRule, N>,
 ) -> ZeckResult<Proposal<StandardFeeRule, N>> {
     let height = BlockHeight::from(proposal.min_target_height());
-    if !params.is_nu_active(NetworkUpgrade::Nu7, height)
-        || validate_proposal(params, &proposal).is_ok()
-    {
+    // Splitting can drop zero-valued change or separate inputs by pool. It
+    // must never turn a forbidden ZIP 219 proposal into an accepted sweep.
+    validate_zip219(params, &proposal)?;
+    let separate_sapling =
+        params.is_nu_active(NetworkUpgrade::Nu8, height) && mixes_sapling_spends(&proposal);
+    if !separate_sapling && validate_zip218(params, &proposal).is_ok() {
         return Ok(proposal);
     }
     let original = proposal.steps().first();
@@ -184,19 +307,13 @@ pub(crate) fn bound_send_max<P: Parameters, N: Clone>(
         || original.transaction_request().payments().len() > 2
     {
         return Err(build_error(
-            "oversized recovery proposal is not an independent send-max",
+            "recovery proposal to split is not an independent send-max",
         ));
     }
     let notes = original
         .shielded_inputs()
         .ok_or_else(|| build_error("send-max has no selected notes"))?
         .notes();
-    // A batch with 298 notes plus the mandatory two Sapling outputs fits the
-    // Sapling budget. Other pools' padded outputs still fit the global budget.
-    // Balance batch lengths to avoid leaving an uneconomic one-note tail.
-    let batch_count = notes.len().div_ceil(SAPLING_IO_LIMIT - 2);
-    let batch_size = notes.len() / batch_count;
-    let larger_batches = notes.len() % batch_count;
     let payments: Vec<_> = original.transaction_request().payments().values().collect();
     let original_net: u64 = payments.iter().try_fold(0u64, |sum, p| {
         sum.checked_add(u64::from(
@@ -208,30 +325,18 @@ pub(crate) fn bound_send_max<P: Parameters, N: Clone>(
     if original_net == 0 {
         return Err(build_error("send-max payment amount is zero"));
     }
-    // Distribute fee-paying value, not just note counts. Contiguous chunks
-    // can strand near-marginal notes in a batch with no value for output
-    // padding even when the complete wallet can pay every batch's fees.
-    // Stable value ordering and index tie-breaks make review deterministic.
-    let mut notes: Vec<_> = notes.iter().cloned().collect();
-    notes.sort_by_key(|note| std::cmp::Reverse(u64::from(note.note().value())));
-    let mut batches = vec![Vec::new(); batch_count];
-    let mut available = std::collections::BinaryHeap::new();
-    for index in 0..batch_count {
-        available.push(std::cmp::Reverse((0u64, 0usize, index)));
-    }
-    for note in notes {
-        let std::cmp::Reverse((surplus, count, index)) = available
-            .pop()
-            .expect("batch capacity covers every selected note");
-        let surplus = surplus
-            .checked_add(u64::from(note.note().value()).saturating_sub(5_000))
-            .ok_or_else(|| build_error("batch fee-paying value overflow"))?;
-        batches[index].push(note);
-        let capacity = batch_size + usize::from(index < larger_batches);
-        if count + 1 < capacity {
-            available.push(std::cmp::Reverse((surplus, count + 1, index)));
-        }
-    }
+    let marginal = u64::from(marginal_fee(params, height));
+    let batches = if separate_sapling {
+        let (sapling, other) = notes
+            .iter()
+            .cloned()
+            .partition(|note| matches!(note.note(), Note::Sapling(_)));
+        let mut batches = balanced_batches(sapling, marginal)?;
+        batches.extend(balanced_batches(other, marginal)?);
+        batches
+    } else {
+        balanced_batches(notes.iter().cloned().collect(), marginal)?
+    };
     let mut steps = Vec::new();
     for chunk in batches {
         let inputs =
@@ -365,13 +470,15 @@ mod tests {
                 )
             })
             .collect();
-        let fee = 5_000
-            * (note_count.max(2) as u64
-                + if output_pool == PoolType::IRONWOOD {
-                    2
-                } else {
-                    0
-                });
+        let fee = u64::from(marginal_fee(
+            &zcash_protocol::consensus::MAIN_NETWORK,
+            height,
+        )) * (note_count.max(2) as u64
+            + if output_pool == PoolType::IRONWOOD {
+                2
+            } else {
+                0
+            });
         let request = zip321::TransactionRequest::new(vec![zip321::Payment::new(
             recipient,
             Some(Zatoshis::from_u64(values.iter().sum::<u64>() - fee).unwrap()),
@@ -484,7 +591,8 @@ mod tests {
         let [sapling, orchard, ironwood] = pool_counts;
         let sapling_actions = if sapling == 0 { 0 } else { sapling.max(2) };
         let orchard_actions = if orchard == 0 { 0 } else { orchard.max(2) };
-        let fee = 5_000 * (sapling_actions + orchard_actions + ironwood.max(2)) as u64;
+        let fee = u64::from(marginal_fee(&params, height))
+            * (sapling_actions + orchard_actions + ironwood.max(2)) as u64;
         let gross = notes.len() as u64 * 100_000;
         let request = zip321::TransactionRequest::new(vec![zip321::Payment::new(
             recipient,
@@ -580,7 +688,7 @@ mod tests {
             );
             assert_eq!(payment.memo(), original_payment.memo());
             let fee = u64::from(step.balance().fee_required());
-            let expected_fee = 5_000
+            let expected_fee = u64::from(marginal_fee(&params, height))
                 * (expected_sapling_spends.max(expected_sapling_outputs)
                     + expected_orchard
                     + expected_ironwood) as u64;
@@ -601,6 +709,178 @@ mod tests {
             total_fee
         );
         total_fee
+    }
+
+    #[test]
+    fn nu8_separates_padded_sapling_withdrawals_and_permits_internal_transfers() {
+        let params = zcash_protocol::consensus::MAIN_NETWORK;
+        let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        validate_proposal(&params, &sapling_proposal(2, height)).unwrap();
+        for (pools, batches) in [([1, 1, 0], 2), ([1, 0, 1], 2), ([299, 1, 1], 3)] {
+            let original = multi_pool_proposal(pools, height);
+            assert!(validate_proposal(&params, &original).is_err());
+            let bounded = bound_send_max(&params, original.clone()).unwrap();
+            assert_eq!(bounded.steps().len(), batches);
+            assert_multi_pool_batches(&original, &bounded, pools);
+            for step in bounded.steps() {
+                if counts(&params, height, step).unwrap().sapling_outputs > 0 {
+                    assert!(!has_non_sapling_inputs(step));
+                }
+            }
+        }
+        let before = multi_pool_proposal([1, 1, 1], height - 1);
+        assert_eq!(bound_send_max(&params, before).unwrap().steps().len(), 1);
+    }
+
+    #[test]
+    fn nu8_blocks_transparent_shielding_to_sapling_at_testnet_activation() {
+        let params = zcash_protocol::consensus::TEST_NETWORK;
+        let activation = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let template = crate::service::leg_fee_pin_tests::offline_proposal::<u32>(3_000);
+        assert!(template.steps().first().change_in_pool(PoolType::SAPLING));
+        for height in [activation - 1, activation] {
+            let proposal = Proposal::multi_step(
+                *template.fee_rule(),
+                height.into(),
+                template.confirmations_policy(),
+                template.steps().clone(),
+            )
+            .unwrap();
+            assert_eq!(
+                validate_proposal(&params, &proposal).is_ok(),
+                height < activation
+            );
+        }
+    }
+
+    #[test]
+    fn nu8_rejects_mixed_sapling_payments_and_change_before_splitting() {
+        use zcash_client_backend::fees::ChangeValue;
+        let params = zcash_protocol::consensus::MAIN_NETWORK;
+        let activation = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        for height in [activation - 1, activation] {
+            let template = multi_pool_proposal([299, 1, 0], height);
+            let step = template.steps().first();
+            for (pool, change) in [
+                (PoolType::SAPLING, vec![]),
+                // Splitting normally drops this explicit zero-valued change.
+                (
+                    PoolType::IRONWOOD,
+                    vec![ChangeValue::sapling(Zatoshis::ZERO, None)],
+                ),
+            ] {
+                let proposal = Proposal::single_step(
+                    step.transaction_request().clone(),
+                    [(0, pool)].into(),
+                    vec![],
+                    step.shielded_inputs().cloned(),
+                    step.anchor_height().unwrap(),
+                    TransactionBalance::new(change, step.balance().fee_required()).unwrap(),
+                    StandardFeeRule::Zip317,
+                    height.into(),
+                    template.confirmations_policy(),
+                    false,
+                    true,
+                )
+                .unwrap();
+                if height < activation {
+                    assert_eq!(bound_send_max(&params, proposal).unwrap().steps().len(), 2);
+                } else {
+                    assert!(validate_proposal(&params, &proposal)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("ZIP 219"));
+                    assert!(bound_send_max(&params, proposal)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("ZIP 219"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nu8_checks_signed_sapling_balance_and_coinbase_outputs() {
+        use sapling_crypto::{
+            bundle::{Authorized, Bundle, OutputDescription},
+            note::ExtractedNoteCommitment,
+            value::{NoteValue, ValueCommitTrapdoor, ValueCommitment},
+        };
+        use zcash_primitives::transaction::TransactionData;
+        use zcash_protocol::value::ZatBalance;
+        use zcash_transparent::bundle::{self, OutPoint, TxIn};
+
+        let params = zcash_protocol::consensus::MAIN_NETWORK;
+        let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        // Only the signed transaction's public fields are inspected here.
+        // Proofs, signatures and ciphertext are inert fixture bytes.
+        let output = OutputDescription::from_parts(
+            ValueCommitment::derive(
+                NoteValue::from_raw(0),
+                ValueCommitTrapdoor::from_bytes([1; 32]).unwrap(),
+            ),
+            ExtractedNoteCommitment::from_bytes(&[0; 32]).unwrap(),
+            [0; 32].into(),
+            [0; 580],
+            [0; 80],
+            [0; 192],
+        );
+        let sapling = |balance| {
+            Bundle::from_parts(
+                vec![],
+                vec![output.clone(), output.clone()],
+                ZatBalance::from_i64(balance).unwrap(),
+                Authorized {
+                    binding_sig: [0; 64].into(),
+                },
+            )
+        };
+        let transparent = |prevout| {
+            Some(bundle::Bundle::from_legacy_parts(
+                vec![TxIn::from_parts(prevout, Default::default(), u32::MAX)],
+                vec![],
+                bundle::Authorized,
+            ))
+        };
+        for (balance, prevout, allowed) in [
+            (-1, OutPoint::new([1; 32], 0), false),
+            (0, OutPoint::NULL, false),
+            (0, OutPoint::new([1; 32], 0), true),
+            (1, OutPoint::new([1; 32], 0), true),
+        ] {
+            let tx = TransactionData::from_parts_v6(
+                BranchId::Nu8,
+                0,
+                height,
+                transparent(prevout),
+                sapling(balance),
+                None,
+                None,
+            )
+            .freeze()
+            .unwrap();
+            validate_transaction(&params, height - 1, &tx).unwrap();
+            assert_eq!(validate_transaction(&params, height, &tx).is_ok(), allowed);
+        }
+        let tx = TransactionData::from_parts_v7_balanced(
+            BranchId::Nu8,
+            0,
+            height,
+            ZatBalance::from_i64(5_000).unwrap(),
+            |_| Some(Zatoshis::const_from_u64(5_000)),
+            Zatoshis::ZERO,
+            transparent(OutPoint::new([1; 32], 0)),
+            sapling(-1),
+            None,
+            None,
+        )
+        .unwrap()
+        .freeze()
+        .unwrap();
+        assert!(validate_transaction(&params, height, &tx)
+            .unwrap_err()
+            .to_string()
+            .contains("ZIP 219"));
     }
 
     #[test]
@@ -772,6 +1052,23 @@ mod tests {
                 + u64::from(step.balance().fee_required());
         }
         assert_eq!(accounted, values.iter().sum::<u64>());
+
+        // After the fee reduction, even sub-5,000 notes contribute to the
+        // surplus. Place the second and third notes together so both batches
+        // can cover their two extra Ironwood output actions.
+        let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let recipient = bounded.steps().first().transaction_request().payments()[&0]
+            .recipient_address()
+            .clone();
+        let mut values = vec![1_001; 299];
+        values[..3].copy_from_slice(&[4_500, 2_450, 2_300]);
+        let proposal = sapling_values_proposal(&values, height, Some(recipient));
+        let bounded = bound_send_max(&params, proposal).unwrap();
+        assert_eq!(bounded.steps().len(), 2);
+        assert_eq!(
+            crate::service::proposal_fee_zatoshis(&bounded).unwrap(),
+            303 * 1_000
+        );
     }
 
     /// A two-payment donation split over 901 notes at NU7 activation. With

@@ -10,10 +10,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 use zcash_keys::address::Address;
-use zcash_transparent::{
-    address::TransparentAddress,
-    keys::{AccountPrivKey, NonHardenedChildIndex},
-};
+use zcash_keys::keys::transparent::{AccountPrivKey, NonHardenedChildIndex};
+use zcash_transparent::address::TransparentAddress;
 use zip32::AccountId;
 
 const MAX_WORK: u64 = 10_000_000;
@@ -147,7 +145,7 @@ impl AddressSearchService {
             .ok_or_else(|| invalid("target address is invalid or belongs to another network"))?;
         let transparent = match &address {
             Address::Transparent(TransparentAddress::PublicKeyHash(hash)) => Some(TransparentAddress::PublicKeyHash(*hash)),
-            Address::Unified(ua) => ua.transparent().copied().filter(|a| matches!(a, TransparentAddress::PublicKeyHash(_))),
+            Address::Unified(ua) => ua.transparent().and_then(|r| r.legacy()).copied().filter(|a| matches!(a, TransparentAddress::PublicKeyHash(_))),
             Address::Sapling(_) => None,
             _ => return Err(invalid("this address type requires an imported script/key or is not supported by seed matching")),
         };

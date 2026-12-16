@@ -271,6 +271,7 @@ pub struct AccountBalancePreview {
     pub transparent_change_address: String,
     pub transparent_utxo_count: u32,
     pub sapling_zatoshis: u64,
+    /// Orchard and Ironwood combined for backwards-compatible reports.
     pub orchard_zatoshis: u64,
     pub transparent_zatoshis: u64,
     pub total_zatoshis: u64,

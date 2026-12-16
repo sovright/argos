@@ -14,6 +14,24 @@ use crate::{
     models::TxLifecycleState,
 };
 
+/// Upgrades that keep the same default transaction version but invalidate
+/// existing signatures. Schedule constants are checked independently.
+pub(crate) fn recovery_upgrades(network: crate::ZeckNetwork) -> [(u32, BranchId, BranchId); 2] {
+    use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
+    let params = crate::workspace::consensus_network(network);
+    [
+        (NetworkUpgrade::Nu7, BranchId::Nu6_3),
+        (NetworkUpgrade::Nu8, BranchId::Nu7),
+    ]
+    .map(|(upgrade, previous)| {
+        (
+            u32::from(params.activation_height(upgrade).unwrap()),
+            previous,
+            upgrade.branch_id(),
+        )
+    })
+}
+
 /// A valid, empty V5 transaction expiring at `expiry_height`. Its txid is
 /// determined by the expiry height alone; the fee is bookkeeping only.
 pub(crate) fn empty_v5_prepared(expiry_height: u32, fee_zatoshis: u64) -> PreparedTransaction {
@@ -27,6 +45,7 @@ pub(crate) fn empty_v5_prepared(expiry_height: u32, fee_zatoshis: u64) -> Prepar
         None,
         None,
     )
+    .unwrap()
     .freeze()
     .unwrap();
     let mut raw_tx = Vec::new();

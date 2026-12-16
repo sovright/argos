@@ -25,11 +25,53 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/librustzcash/main/supply-chain/audits.toml"
 
+[policy.equihash]
+audit-as-crates-io = true
+
+[policy.f4jumble]
+audit-as-crates-io = true
+
 [policy."glib:0.18.5"]
 audit-as-crates-io = false
 
+[policy.pczt]
+audit-as-crates-io = true
+
 [policy."phf_generator:0.8.0"]
 audit-as-crates-io = false
+
+[policy.zcash_address]
+audit-as-crates-io = true
+
+[policy.zcash_client_backend]
+audit-as-crates-io = true
+
+[policy.zcash_client_sqlite]
+audit-as-crates-io = true
+
+[policy.zcash_encoding]
+audit-as-crates-io = true
+
+[policy.zcash_keys]
+audit-as-crates-io = true
+
+[policy.zcash_pool_migration]
+audit-as-crates-io = true
+
+[policy.zcash_primitives]
+audit-as-crates-io = true
+
+[policy.zcash_proofs]
+audit-as-crates-io = true
+
+[policy.zcash_protocol]
+audit-as-crates-io = true
+
+[policy.zcash_transparent]
+audit-as-crates-io = true
+
+[policy.zip321]
+audit-as-crates-io = true
 
 [[exemptions.addchain]]
 version = "0.3.0"
@@ -163,10 +205,6 @@ version = "0.14.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.bip32]]
-version = "0.6.0-pre.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.bip32]]
 version = "0.6.0"
 criteria = "safe-to-deploy"
 notes = "NU7 SDK migration: exact-version exemption; source audit remains outstanding."
@@ -192,10 +230,6 @@ version = "0.10.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.block-buffer]]
-version = "0.11.0-rc.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.block-buffer]]
 version = "0.12.1"
 criteria = "safe-to-deploy"
 notes = "NU7 SDK migration: exact-version exemption; source audit remains outstanding."
@@ -207,16 +241,6 @@ criteria = "safe-to-deploy"
 [[exemptions.blocking]]
 version = "1.6.2"
 criteria = "safe-to-deploy"
-
-[[exemptions.borsh]]
-version = "1.8.1"
-criteria = "safe-to-deploy"
-notes = "NU7 SDK migration: exact-version exemption; source audit remains outstanding."
-
-[[exemptions.borsh-derive]]
-version = "1.8.1"
-criteria = "safe-to-deploy"
-notes = "NU7 SDK migration: exact-version exemption; source audit remains outstanding."
 
 [[exemptions.bounded-vec]]
 version = "0.9.0"
@@ -283,14 +307,6 @@ criteria = "safe-to-deploy"
 version = "0.7.3"
 criteria = "safe-to-deploy"
 
-[[exemptions.chacha20]]
-version = "0.9.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.chacha20poly1305]]
-version = "0.10.1"
-criteria = "safe-to-deploy"
-
 [[exemptions.chacha20poly1305]]
 version = "0.11.0"
 criteria = "safe-to-deploy"
@@ -340,10 +356,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.console]]
 version = "0.16.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.const-oid]]
-version = "0.9.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.constant_time_eq]]
@@ -400,10 +412,6 @@ version = "0.1.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.crypto-common]]
-version = "0.2.0-rc.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.crypto-common]]
 version = "0.2.2"
 criteria = "safe-to-deploy"
 notes = "NU7 SDK migration: exact-version exemption; source audit remains outstanding."
@@ -420,18 +428,6 @@ criteria = "safe-to-deploy"
 version = "0.4.6"
 criteria = "safe-to-deploy"
 notes = "NU7 SDK migration: exact-version exemption; source audit remains outstanding."
-
-[[exemptions.curve25519-dalek]]
-version = "4.1.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.curve25519-dalek-derive]]
-version = "0.1.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.daggy]]
-version = "0.8.1"
-criteria = "safe-to-deploy"
 
 [[exemptions.daggy]]
 version = "0.9.0"
@@ -500,10 +496,6 @@ version = "0.10.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.digest]]
-version = "0.11.0-pre.9"
-criteria = "safe-to-deploy"
-
-[[exemptions.digest]]
 version = "0.11.3"
 criteria = "safe-to-deploy"
 notes = "NU7 SDK migration: exact-version exemption; source audit remains outstanding."
@@ -550,14 +542,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.dyn-clone]]
 version = "1.0.20"
-criteria = "safe-to-deploy"
-
-[[exemptions.ed25519]]
-version = "2.2.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.ed25519-zebra]]
-version = "4.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.embed-resource]]
@@ -783,10 +767,6 @@ version = "0.5.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.hmac]]
-version = "0.13.0-pre.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.hmac]]
 version = "0.13.0"
 criteria = "safe-to-deploy"
 notes = "NU7 SDK migration: exact-version exemption; source audit remains outstanding."
@@ -809,10 +789,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.httparse]]
 version = "1.10.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.hybrid-array]]
-version = "0.2.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.hybrid-array]]
@@ -871,11 +847,6 @@ criteria = "safe-to-deploy"
 [[exemptions.id-arena]]
 version = "2.3.0"
 criteria = "safe-to-deploy"
-
-[[exemptions.incrementalmerkletree-testing]]
-version = "0.4.0"
-criteria = "safe-to-deploy"
-notes = "NU7 SDK migration: exact-version exemption; source audit remains outstanding."
 
 [[exemptions.indexmap]]
 version = "1.9.3"
@@ -1256,10 +1227,6 @@ criteria = "safe-to-deploy"
 version = "0.2.5"
 criteria = "safe-to-deploy"
 
-[[exemptions.pkcs8]]
-version = "0.10.2"
-criteria = "safe-to-deploy"
-
 [[exemptions.plist]]
 version = "1.10.0"
 criteria = "safe-to-deploy"
@@ -1310,11 +1277,6 @@ criteria = "safe-to-deploy"
 version = "0.5.20+deprecated"
 criteria = "safe-to-deploy"
 
-[[exemptions.proptest]]
-version = "1.12.0"
-criteria = "safe-to-deploy"
-notes = "NU7 SDK migration: exact-version exemption; source audit remains outstanding."
-
 [[exemptions.prost]]
 version = "0.14.3"
 criteria = "safe-to-deploy"
@@ -1330,19 +1292,6 @@ criteria = "safe-to-deploy"
 [[exemptions.prost-types]]
 version = "0.14.3"
 criteria = "safe-to-deploy"
-
-[[exemptions.pulldown-cmark]]
-version = "0.13.6"
-criteria = "safe-to-deploy"
-
-[[exemptions.pulldown-cmark-to-cmark]]
-version = "22.0.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.quick-error]]
-version = "1.2.3"
-criteria = "safe-to-deploy"
-notes = "NU7 SDK migration: exact-version exemption; source audit remains outstanding."
 
 [[exemptions.quick-xml]]
 version = "0.41.0"
@@ -1363,11 +1312,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.rand]]
 version = "0.9.5"
-criteria = "safe-to-deploy"
-notes = "NU7 SDK migration: exact-version exemption; source audit remains outstanding."
-
-[[exemptions.rand_xorshift]]
-version = "0.5.0"
 criteria = "safe-to-deploy"
 notes = "NU7 SDK migration: exact-version exemption; source audit remains outstanding."
 
@@ -1412,10 +1356,6 @@ version = "0.1.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.ripemd]]
-version = "0.2.0-pre.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.ripemd]]
 version = "0.2.0"
 criteria = "safe-to-deploy"
 notes = "NU7 SDK migration: exact-version exemption; source audit remains outstanding."
@@ -1444,21 +1384,12 @@ criteria = "safe-to-deploy"
 version = "1.0.22"
 criteria = "safe-to-deploy"
 
-[[exemptions.rusty-fork]]
-version = "0.3.1"
-criteria = "safe-to-deploy"
-notes = "NU7 SDK migration: exact-version exemption; source audit remains outstanding."
-
 [[exemptions.salsa20]]
 version = "0.10.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.same-file]]
 version = "1.0.6"
-criteria = "safe-to-deploy"
-
-[[exemptions.schannel]]
-version = "0.1.29"
 criteria = "safe-to-deploy"
 
 [[exemptions.schemars]]
@@ -1485,14 +1416,6 @@ notes = "NU7 SDK migration: exact-version exemption; source audit remains outsta
 
 [[exemptions.scopeguard]]
 version = "1.2.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.security-framework]]
-version = "3.7.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.security-framework-sys]]
-version = "2.17.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.selectors]]
@@ -1552,10 +1475,6 @@ version = "0.4.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.sha2]]
-version = "0.11.0-pre.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.sha2]]
 version = "0.11.1"
 criteria = "safe-to-deploy"
 notes = "NU7 SDK migration: exact-version exemption; source audit remains outstanding."
@@ -1566,10 +1485,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.signal-hook-registry]]
 version = "1.4.8"
-criteria = "safe-to-deploy"
-
-[[exemptions.signature]]
-version = "2.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.simd-adler32]]
@@ -1606,10 +1521,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.spin]]
 version = "0.9.9"
-criteria = "safe-to-deploy"
-
-[[exemptions.spki]]
-version = "0.7.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.stable_deref_trait]]
@@ -1868,10 +1779,6 @@ criteria = "safe-to-deploy"
 version = "0.9.5"
 criteria = "safe-to-deploy"
 
-[[exemptions.unicase]]
-version = "2.9.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.unicode-ident]]
 version = "1.0.24"
 criteria = "safe-to-deploy"
@@ -1895,10 +1802,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.uuid]]
 version = "1.23.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.valuable]]
-version = "0.1.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.version-compare]]
@@ -1944,11 +1847,6 @@ criteria = "safe-to-deploy"
 [[exemptions.wagyu-zcash-parameters-6]]
 version = "0.2.0"
 criteria = "safe-to-deploy"
-
-[[exemptions.wait-timeout]]
-version = "0.2.1"
-criteria = "safe-to-deploy"
-notes = "NU7 SDK migration: exact-version exemption; source audit remains outstanding."
 
 [[exemptions.walkdir]]
 version = "2.5.0"
@@ -2272,10 +2170,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.x11-dl]]
 version = "2.21.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.x25519-dalek]]
-version = "2.0.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.yoke]]

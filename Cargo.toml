@@ -15,7 +15,7 @@ edition = "2021"
 version = "2.0.0"
 license = "MIT OR Apache-2.0"
 authors = ["The Bootstrap Org Inc"]
-rust-version = "1.89"
+rust-version = "1.91"
 repository = "https://github.com/sovright/argos"
 
 [workspace.dependencies]
@@ -31,20 +31,20 @@ crypto_secretbox = "0.1.1"
 dialoguer = "0.12.0"
 indicatif = "0.18.2"
 nonempty = "0.11"
-orchard = "0.16"
+orchard = "0.17"
 # Already in the tree, pinned by the librustzcash stack; promoted to a direct
 # dependency (as `orchard` already is) so transparent-only recovery can name
 # Sapling payment addresses, anchors, and provers. Adds no new package.
-sapling-crypto = { version = "0.9", default-features = false }
+sapling-crypto = { version = "0.10", default-features = false }
 # Already in the tree via zcash_client_backend; promoted to a direct dependency
 # so the imported-key sweep can drive the PCZT roles. Spending a standalone
 # Sapling key is impossible through `SpendingKeys`, which takes its Sapling
 # authority solely from a `UnifiedSpendingKey`; the PCZT signer accepts a raw
 # spend authorizing key. Adds no new package.
-pczt = { version = "0.10", default-features = false, features = ["prover", "signer", "tx-extractor", "io-finalizer", "spend-finalizer", "sapling", "orchard", "transparent"] }
+pczt = { git = "https://github.com/zcash/librustzcash", rev = "9c5ac830752a2b02c6a89826fd572bd54c37d9ba", default-features = false, features = ["prover", "signer", "tx-extractor", "io-finalizer", "spend-finalizer", "sapling", "orchard", "transparent"] }
 prost = "0.14.3"
 rand_core = "0.6.4"
-# NU7 SDK randomness; legacy crypto still uses rand_core 0.6.
+# SDK randomness; legacy crypto still uses rand_core 0.6.
 rand = "0.10"
 rusqlite = { version = "0.37.0", features = ["backup"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "logging", "std", "tls12"] }
@@ -69,16 +69,17 @@ url = "2.5.8"
 keepawake = "0.6"
 sha2 = "0.10"
 uuid = { version = "1.18.1", features = ["serde", "v4"] }
-# Coordinated stable NU7 release family (2026-10-21). Keep wallet crates
-# pinned together so database and transaction APIs advance coherently.
-zcash_address = "0.14"
-zcash_client_backend = { version = "=0.25.0", default-features = false, features = ["lightwalletd-tonic-transport", "lightwalletd-tonic-tls-webpki-roots", "orchard", "pczt", "sync", "transparent-inputs", "transparent-key-import"] }
-zcash_client_sqlite = { version = "=0.23.0", default-features = false, features = ["orchard", "serde", "transparent-inputs", "transparent-key-import"] }
-zcash_keys = { version = "0.17", default-features = false, features = ["std", "sapling", "orchard", "transparent-inputs"] }
-zcash_primitives = "0.31"
-zcash_proofs = { version = "0.31", default-features = false, features = ["bundled-prover"] }
-zcash_protocol = "0.11"
-zcash_transparent = { version = "0.11", default-features = false, features = ["std", "transparent-inputs"] }
+# The published backend, SQLite and PCZT crates still target NU7. Keep all
+# librustzcash crates (including pczt above) on the same NU8 revision until
+# the coordinated wallet release to avoid mixing consensus types.
+zcash_address = { git = "https://github.com/zcash/librustzcash", rev = "9c5ac830752a2b02c6a89826fd572bd54c37d9ba" }
+zcash_client_backend = { git = "https://github.com/zcash/librustzcash", rev = "9c5ac830752a2b02c6a89826fd572bd54c37d9ba", default-features = false, features = ["lightwalletd-tonic-transport", "lightwalletd-tonic-tls-webpki-roots", "orchard", "pczt", "sync", "transparent-inputs", "transparent-key-import"] }
+zcash_client_sqlite = { git = "https://github.com/zcash/librustzcash", rev = "9c5ac830752a2b02c6a89826fd572bd54c37d9ba", default-features = false, features = ["orchard", "serde", "transparent-inputs", "transparent-key-import"] }
+zcash_keys = { git = "https://github.com/zcash/librustzcash", rev = "9c5ac830752a2b02c6a89826fd572bd54c37d9ba", default-features = false, features = ["std", "sapling", "orchard", "transparent-inputs"] }
+zcash_primitives = { git = "https://github.com/zcash/librustzcash", rev = "9c5ac830752a2b02c6a89826fd572bd54c37d9ba" }
+zcash_proofs = { git = "https://github.com/zcash/librustzcash", rev = "9c5ac830752a2b02c6a89826fd572bd54c37d9ba", default-features = false, features = ["bundled-prover"] }
+zcash_protocol = { git = "https://github.com/zcash/librustzcash", rev = "9c5ac830752a2b02c6a89826fd572bd54c37d9ba" }
+zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "9c5ac830752a2b02c6a89826fd572bd54c37d9ba", default-features = false, features = ["std", "transparent-inputs"] }
 tempfile = "3.20.0"
 zip32 = "0.3"
 

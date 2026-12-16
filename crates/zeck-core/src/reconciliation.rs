@@ -396,6 +396,7 @@ mod tests {
                 None,
                 None,
             )
+            .unwrap()
         }
         .freeze()
         .unwrap();
@@ -998,50 +999,54 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exact_retry_rejects_prior_branch_at_nu7_without_mutating_durable_bytes() {
+    async fn exact_retry_rejects_prior_branch_at_upgrade_without_mutating_durable_bytes() {
         use zcash_primitives::transaction::TxVersion;
-        use zcash_protocol::consensus::BranchId;
+
         for network in [ZeckNetwork::Mainnet, ZeckNetwork::Testnet] {
-            let activation = crate::nu7::activation_height(network).unwrap();
-            for version in [TxVersion::V5, TxVersion::V6] {
-                // A future expiry does not make a prior-branch signature valid.
-                let tx = prepared_for_branch(version, BranchId::Nu6_3, activation + 100);
-                for tip in [activation - 2, activation - 1, activation] {
-                    for state in [
-                        TxLifecycleState::NotSubmitted,
-                        TxLifecycleState::SubmissionUnknown,
-                    ] {
-                        let dir = tempfile::tempdir().unwrap();
-                        let path = dir.path().join("broadcasts-v1.jsonl");
-                        let mut log = DurableBroadcastLog::open(&path).unwrap();
-                        log.persist_prepared(&tx).unwrap();
-                        if state == TxLifecycleState::SubmissionUnknown {
-                            log.transition(tx.txid, state, None, None).unwrap();
+            for (activation, previous, _) in crate::test_support::recovery_upgrades(network) {
+                for version in [TxVersion::V5, TxVersion::V6] {
+                    // A future expiry does not make a prior-branch signature valid.
+                    let tx = prepared_for_branch(version, previous, activation + 100);
+                    for tip in [activation - 2, activation - 1, activation] {
+                        for state in [
+                            TxLifecycleState::NotSubmitted,
+                            TxLifecycleState::SubmissionUnknown,
+                        ] {
+                            let dir = tempfile::tempdir().unwrap();
+                            let path = dir.path().join("broadcasts-v1.jsonl");
+                            let mut log = DurableBroadcastLog::open(&path).unwrap();
+                            log.persist_prepared(&tx).unwrap();
+                            if state == TxLifecycleState::SubmissionUnknown {
+                                log.transition(tx.txid, state, None, None).unwrap();
+                            }
+                            let before = std::fs::read(&path).unwrap();
+                            let mut observer = UnavailableObserver(network);
+                            let mut submitter = RetryTipSubmitter::new(network, Some(tip));
+                            let result = super::retry_unknown_transaction(
+                                &mut log,
+                                &mut observer,
+                                &mut submitter,
+                                network,
+                                tx.txid,
+                                Duration::from_secs(1),
+                            )
+                            .await;
+                            assert_eq!(submitter.tip_queries, 1);
+                            if tip < activation - 1 {
+                                assert_eq!(result.unwrap().status, TxLifecycleState::Pending);
+                                assert_eq!(submitter.sent, vec![tx.raw_tx.clone()]);
+                            } else {
+                                let err = result.unwrap_err().to_string();
+                                assert!(
+                                    err.contains("branch") && err.contains("reconcile"),
+                                    "{err}"
+                                );
+                                assert!(submitter.sent.is_empty());
+                                assert_eq!(log.latest(tx.txid).unwrap().state, state);
+                                assert_eq!(std::fs::read(&path).unwrap(), before);
+                            }
+                            assert_eq!(log.latest(tx.txid).unwrap().prepared, tx);
                         }
-                        let before = std::fs::read(&path).unwrap();
-                        let mut observer = UnavailableObserver(network);
-                        let mut submitter = RetryTipSubmitter::new(network, Some(tip));
-                        let result = super::retry_unknown_transaction(
-                            &mut log,
-                            &mut observer,
-                            &mut submitter,
-                            network,
-                            tx.txid,
-                            Duration::from_secs(1),
-                        )
-                        .await;
-                        assert_eq!(submitter.tip_queries, 1);
-                        if tip < activation - 1 {
-                            assert_eq!(result.unwrap().status, TxLifecycleState::Pending);
-                            assert_eq!(submitter.sent, vec![tx.raw_tx.clone()]);
-                        } else {
-                            let err = result.unwrap_err().to_string();
-                            assert!(err.contains("branch") && err.contains("reconcile"), "{err}");
-                            assert!(submitter.sent.is_empty());
-                            assert_eq!(log.latest(tx.txid).unwrap().state, state);
-                            assert_eq!(std::fs::read(&path).unwrap(), before);
-                        }
-                        assert_eq!(log.latest(tx.txid).unwrap().prepared, tx);
                     }
                 }
             }
@@ -1049,49 +1054,50 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exact_retry_accepts_current_nu7_branch_and_rejects_retired_v4() {
+    async fn exact_retry_accepts_current_branch_and_rejects_retired_v4() {
         use zcash_primitives::transaction::TxVersion;
         use zcash_protocol::consensus::BranchId;
         for network in [ZeckNetwork::Mainnet, ZeckNetwork::Testnet] {
-            let activation = crate::nu7::activation_height(network).unwrap();
-            for (version, branch, allowed) in [
-                (TxVersion::V5, BranchId::Nu7, true),
-                (TxVersion::V6, BranchId::Nu7, true),
-                (TxVersion::V4, BranchId::Nu6_3, false),
-            ] {
-                let tx = prepared_for_branch(version, branch, activation + 100);
-                let dir = tempfile::tempdir().unwrap();
-                let path = dir.path().join("broadcasts-v1.jsonl");
-                let mut log = DurableBroadcastLog::open(&path).unwrap();
-                log.persist_prepared(&tx).unwrap();
-                let before = std::fs::read(&path).unwrap();
-                let mut observer = UnavailableObserver(network);
-                let mut submitter = RetryTipSubmitter::new(network, Some(activation - 1));
-                let result = super::retry_unknown_transaction(
-                    &mut log,
-                    &mut observer,
-                    &mut submitter,
-                    network,
-                    tx.txid,
-                    Duration::from_secs(1),
-                )
-                .await;
-                assert_eq!(
-                    result.is_ok(),
-                    allowed,
-                    "{network:?} {version:?}: {result:?}"
-                );
-                if allowed {
-                    assert_eq!(submitter.sent, vec![tx.raw_tx.clone()]);
-                } else {
-                    assert!(submitter.sent.is_empty());
-                    assert_eq!(std::fs::read(&path).unwrap(), before);
+            for (activation, _, current) in crate::test_support::recovery_upgrades(network) {
+                for (version, branch, allowed) in [
+                    (TxVersion::V5, current, true),
+                    (TxVersion::V6, current, true),
+                    (TxVersion::V4, BranchId::Nu6_3, false),
+                ] {
+                    let tx = prepared_for_branch(version, branch, activation + 100);
+                    let dir = tempfile::tempdir().unwrap();
+                    let path = dir.path().join("broadcasts-v1.jsonl");
+                    let mut log = DurableBroadcastLog::open(&path).unwrap();
+                    log.persist_prepared(&tx).unwrap();
+                    let before = std::fs::read(&path).unwrap();
+                    let mut observer = UnavailableObserver(network);
+                    let mut submitter = RetryTipSubmitter::new(network, Some(activation - 1));
+                    let result = super::retry_unknown_transaction(
+                        &mut log,
+                        &mut observer,
+                        &mut submitter,
+                        network,
+                        tx.txid,
+                        Duration::from_secs(1),
+                    )
+                    .await;
                     assert_eq!(
-                        log.latest(tx.txid).unwrap().state,
-                        TxLifecycleState::NotSubmitted
+                        result.is_ok(),
+                        allowed,
+                        "{network:?} {version:?}: {result:?}"
                     );
+                    if allowed {
+                        assert_eq!(submitter.sent, vec![tx.raw_tx.clone()]);
+                    } else {
+                        assert!(submitter.sent.is_empty());
+                        assert_eq!(std::fs::read(&path).unwrap(), before);
+                        assert_eq!(
+                            log.latest(tx.txid).unwrap().state,
+                            TxLifecycleState::NotSubmitted
+                        );
+                    }
+                    assert_eq!(log.latest(tx.txid).unwrap().prepared, tx);
                 }
-                assert_eq!(log.latest(tx.txid).unwrap().prepared, tx);
             }
         }
     }

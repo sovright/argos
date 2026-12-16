@@ -267,10 +267,11 @@ enum Commands {
 
     /// Scan and then sweep recovered funds to a Unified Address.
     Sweep {
-        /// Destination Unified Address (must include an Orchard or Sapling
-        /// receiver). Transparent funds from a wallet file with no seed phrase
-        /// are swept into Sapling, so that destination needs a Sapling
-        /// receiver.
+        /// Destination Unified Address with an Orchard or Sapling receiver.
+        /// Use lowercase and choose an address without an expiry.
+        /// Direct sweeps of imported transparent funds use a Sapling receiver
+        /// before NU8 and an Orchard receiver for Ironwood from NU8 onward.
+        /// Before NU8, a transparent-only wallet can also use a Sapling address.
         #[arg(long)]
         destination: String,
 
@@ -623,6 +624,7 @@ async fn run_transparent_sweep(
         return Ok(());
     }
 
+    quote.validate_destination(destination)?;
     let plan = quote
         .plan()
         .ok_or_else(|| anyhow::anyhow!("the quoted transparent sweep has no inputs"))?;
@@ -631,7 +633,10 @@ async fn run_transparent_sweep(
     if let Some(cap) = max_fee {
         println!("  Fee ceiling        {}", format_zec(cap));
     }
-    println!("All transparent funds above would be swept into a single shielded (Sapling) output.");
+    println!(
+        "All transparent funds above would be swept into a single {} output.",
+        quote.destination_pool()
+    );
 
     if dry_run {
         println!();
@@ -1305,9 +1310,9 @@ async fn main() -> Result<()> {
     {
         if seed_phrase.is_none() {
             argos_core::refuse_memo_without_seed(memo.as_deref())?;
-            // With a mnemonic, transparent keys may overlap discovered HD
-            // receivers. The core sweep checks any remaining direct leg
-            // after scanning; only a seedless source is certain here.
+            // Check that a seedless wallet's destination has a candidate
+            // receiver. The sweep checks which receiver it can pay at the
+            // next block, after resolving any overlap with HD receivers.
             if let Some(source) = imported.as_ref() {
                 argos_core::transparent_recovery::refuse_destination_the_transparent_leg_cannot_reach(
                     source.keys(),
@@ -2200,7 +2205,7 @@ fn scan_summary_line(phase: ScanPhase, account_totals: &[u64], error: Option<&st
                 .iter()
                 .fold(0u64, |sum, v| sum.saturating_add(*v));
             format!(
-                "Scan finished: {} account(s), {} in total (Sapling, Orchard and transparent). \
+                "Scan finished: {} account(s), {} in total (Sapling, Orchard, Ironwood and transparent). \
                  Full results were written to stdout.",
                 account_totals.len(),
                 format_zec(total)
@@ -2255,13 +2260,13 @@ fn print_scan_result(progress: &argos_core::ScanProgress) {
 
     println!();
     println!(
-        "{:<8}  {:>16}  {:>16}  {:>16}  Status",
-        "Account", "Sapling", "Orchard", "Transparent"
+        "{:<8}  {:>16}  {:>18}  {:>16}  Status",
+        "Account", "Sapling", "Orchard + Ironwood", "Transparent"
     );
     println!("{}", "─".repeat(80));
     for account in &progress.accounts {
         println!(
-            "{:<8}  {:>16}  {:>16}  {:>16}  {}",
+            "{:<8}  {:>16}  {:>18}  {:>16}  {}",
             account.account_index,
             format_zec(account.sapling_zatoshis),
             format_zec(account.orchard_zatoshis),
@@ -2271,7 +2276,7 @@ fn print_scan_result(progress: &argos_core::ScanProgress) {
     }
     println!("{}", "─".repeat(80));
     let total: u64 = progress.accounts.iter().map(|a| a.total_zatoshis).sum();
-    println!("{:<8}  {:>52}  Total: {}", "", "", format_zec(total));
+    println!("{:<8}  {:>54}  Total: {}", "", "", format_zec(total));
     println!();
     for account in &progress.accounts {
         if account.total_zatoshis > 0 {

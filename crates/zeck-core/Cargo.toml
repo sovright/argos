@@ -80,7 +80,9 @@ tonic-prost = "0.14"
 # Both `tonic-build` and `tonic-prost-build` are already in the workspace
 # lock graph as transitive build-deps of the `zcash_*` crates, so this does
 # not add new downloads.
-tonic-prost-build = "0.14"
+# Match the SDK build dependency. Enabling transport here also generates
+# a second client connect() alongside the SDK implementation when protoc is installed.
+tonic-prost-build = { version = "0.14", default-features = false }
 
 # ─── Test-only helper binaries (R-S27, R-S29) ─────────────────────────────────
 #

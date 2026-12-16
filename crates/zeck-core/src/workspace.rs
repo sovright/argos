@@ -20,7 +20,7 @@ use crate::{
     private_fs::{self, PrivateOpenMode},
 };
 
-/// OS-backed CSPRNG for the NU7 SDK; fails closed if system entropy is unavailable.
+/// OS-backed CSPRNG for the wallet SDK; fails closed if system entropy is unavailable.
 pub(crate) type WalletRng = UnwrapErr<SysRng>;
 pub(crate) fn wallet_rng() -> WalletRng {
     UnwrapErr(SysRng)
@@ -523,40 +523,15 @@ pub enum ArgosParams {
 /// mismatch means sweeps are signed for a branch the node will reject.
 #[cfg(feature = "argos-network")]
 pub fn regtest_local_network() -> LocalNetwork {
-    let h = Some(BlockHeight::from_u32(1));
-    LocalNetwork {
-        overwinter: h,
-        sapling: h,
-        blossom: h,
-        heartwood: h,
-        canopy: h,
-        nu5: h,
-        nu6: h,
-        nu6_1: h,
-        nu6_2: h,
-        nu6_3: h,
-        nu7: None,
-    }
+    LocalNetwork::new(&[(NetworkUpgrade::Nu6_3, BlockHeight::from_u32(1))])
+        .expect("single activation step is ordered")
 }
 
 impl ArgosParams {
     /// [`regtest_local_network`] wrapped as an [`ArgosParams`].
     #[cfg(feature = "argos-network")]
     pub fn regtest_all_active() -> Self {
-        let h = Some(BlockHeight::from_u32(1));
-        Self::Regtest(LocalNetwork {
-            overwinter: h,
-            sapling: h,
-            blossom: h,
-            heartwood: h,
-            canopy: h,
-            nu5: h,
-            nu6: h,
-            nu6_1: h,
-            nu6_2: h,
-            nu6_3: h,
-            nu7: None,
-        })
+        Self::Regtest(regtest_local_network())
     }
 }
 

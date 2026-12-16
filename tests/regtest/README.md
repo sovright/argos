@@ -311,7 +311,7 @@ docker compose --profile nu7-fast up -d zebrad-nu7-fast lightwalletd-nu7-fast
 ARGOS_NU7_PROFILE=fast ./nu7.sh before   # mines exactly to height 9
 cd ../..
 CARGO_INCREMENTAL=0 RUSTFLAGS='' \
-  cargo +1.89 test -p argos-core --features argos-network --locked --test nu7_readiness \
+  cargo +1.91 test -p argos-core --features argos-network --locked --test nu7_readiness \
   private_ -- --ignored --nocapture --test-threads=1
 ```
 
@@ -340,7 +340,7 @@ Offline qualification runs without Docker:
 
 ```sh
 CARGO_INCREMENTAL=0 RUSTFLAGS='' \
-  cargo +1.89 test -p argos-core --features argos-network --locked --test nu7_readiness
+  cargo +1.91 test -p argos-core --features argos-network --locked --test nu7_readiness
 ```
 
 These tests pin both production activation heights and branch `77190ad9`,
@@ -382,7 +382,7 @@ From the Argos repository root, select the permitted native loopback endpoint:
 ```sh
 ARGOS_NU7_LIGHTWALLETD_URL=http://127.0.0.1:9088 \
   CARGO_INCREMENTAL=0 RUSTFLAGS='' \
-  cargo +1.89 test -p argos-core --features argos-network --locked --test nu7_readiness \
+  cargo +1.91 test -p argos-core --features argos-network --locked --test nu7_readiness \
   private_ -- --ignored --nocapture --test-threads=1
 ```
 

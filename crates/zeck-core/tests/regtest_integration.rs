@@ -170,8 +170,12 @@ async fn local_public_transparent_review_binds_live_outpoint_before_submission()
         .unwrap();
     assert_eq!(reviewed.proposal.transactions.len(), 1);
     let quoted = &reviewed.proposal.transactions[0];
-    let fee =
-        argos_core::transparent_recovery::transparent_sweep_fee(ZeckNetwork::Testnet, 1).unwrap();
+    let fee = argos_core::transparent_recovery::transparent_sweep_fee_at_height(
+        ZeckNetwork::Testnet,
+        3_500_001,
+        1,
+    )
+    .unwrap();
     assert_eq!(quoted.gross_zatoshis, 250_000);
     assert_eq!(quoted.fee_zatoshis, fee);
     assert_eq!(quoted.net_zatoshis, 250_000 - fee);
@@ -689,6 +693,7 @@ fn test_v5_transaction() -> (zcash_primitives::transaction::TxId, Vec<u8>) {
         None,
         None,
     )
+    .unwrap()
     .freeze()
     .unwrap();
     let mut raw = Vec::new();
@@ -4124,10 +4129,10 @@ async fn address_match_index_997_recovers_and_sweeps_funded_utxos() {
     };
     use argos_core::{prepare_match_recovery, MatchCoordinates};
     use secrecy::ExposeSecret;
-    use zcash_transparent::{
-        address::TransparentAddress,
-        keys::{AccountPrivKey, NonHardenedChildIndex, TransparentKeyScope},
+    use zcash_keys::keys::transparent::{
+        AccountPrivKey, NonHardenedChildIndex, TransparentKeyScope,
     };
+    use zcash_transparent::address::TransparentAddress;
 
     let harness = RegtestHarness::require();
     let phrase = SecretString::new(harness.test_seed().to_owned());
@@ -4770,7 +4775,9 @@ async fn automatic_transparent_range_recovers_low_and_high_indices() {
     use argos_core::transparent_recovery::fetch_transparent_utxos;
     use argos_core::TransparentScanConfig;
     use secrecy::ExposeSecret;
-    use zcash_transparent::keys::{AccountPrivKey, NonHardenedChildIndex, TransparentKeyScope};
+    use zcash_keys::keys::transparent::{
+        AccountPrivKey, NonHardenedChildIndex, TransparentKeyScope,
+    };
 
     let harness = RegtestHarness::require();
     let seed = argos_core::address_search::candidate_seed(

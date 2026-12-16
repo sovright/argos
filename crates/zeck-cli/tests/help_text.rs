@@ -91,9 +91,15 @@ fn sweep_help_matches_what_each_route_honours() {
     assert!(h.contains("Argos recovery"), "{h}");
     assert!(h.contains("refuses one rather than drop it"), "{h}");
     assert!(h.contains("on mainnet"), "{h}");
-    // `sapling_receiver`: the transparent leg of a seedless wallet (its own
-    // route, and inside `imported_sweep`) needs a Sapling receiver.
-    assert!(h.contains("Sapling receiver"), "{h}");
+    let words = h.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains("use a Sapling receiver before NU8 and an Orchard receiver for Ironwood from NU8 onward"),
+        "{h}"
+    );
+    assert!(
+        words.contains("a transparent-only wallet can also use a Sapling address"),
+        "{h}"
+    );
 }
 
 #[test]

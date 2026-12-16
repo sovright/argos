@@ -25,6 +25,30 @@ fn network_type_label(net: NetworkType) -> &'static str {
     }
 }
 
+// The NU8 SDK accepts all-uppercase Bech32m. Argos reviews and displays
+// Unified Addresses in the canonical lowercase encoding only.
+fn check_recovery_address(address: &str, ua: &unified::Address) -> Result<(), String> {
+    use unified::{Container, MetadataItem};
+
+    // A direct sweep pays the decoded receiver and a durable retry only has
+    // the signed bytes. Neither preserves the recipient's expiry metadata.
+    if ua.metadata_items().iter().any(|m| {
+        matches!(
+            m,
+            MetadataItem::ExpiryHeight(_) | MetadataItem::ExpiryTime(_)
+        )
+    }) {
+        return Err(
+            "recovery requires a Unified Address without an expiry height or time".to_owned(),
+        );
+    }
+    if address.bytes().any(|c| c.is_ascii_uppercase()) {
+        Err("use the lowercase Unified Address from the receiving wallet".to_owned())
+    } else {
+        Ok(())
+    }
+}
+
 /// Validates a sweep destination against the scan's network.
 ///
 /// The destination must be a Unified Address with an Orchard or Sapling
@@ -36,6 +60,13 @@ pub fn validate_destination_address(
     address: &str,
     network: ZeckNetwork,
 ) -> ZeckResult<AddressInfo> {
+    validated_destination(address, network).map(|(info, _)| info)
+}
+
+fn validated_destination(
+    address: &str,
+    network: ZeckNetwork,
+) -> ZeckResult<(AddressInfo, unified::Address)> {
     let parsed = ZcashAddress::from_str(address)
         .or_else(|_| ZcashAddress::try_from_encoded(address))
         .map_err(|err| ZeckError::InvalidAddress(err.to_string()))?;
@@ -47,14 +78,9 @@ pub fn validate_destination_address(
     // `unified::Address::decode` recovers the address's network from its HRP.
     // UA HRPs are network-unique, so this also correctly rejects regtest
     // addresses on a mainnet or testnet scan.
-    let decoded = unified::Address::decode(address);
-    let is_unified = decoded.is_ok();
-
-    if !is_unified {
-        return Err(ZeckError::DestinationMustBeUnified);
-    }
-
-    let (address_net, _, _) = decoded.expect("is_unified implies decode succeeded");
+    let (address_net, _, container) =
+        unified::Address::decode(address).map_err(|_| ZeckError::DestinationMustBeUnified)?;
+    check_recovery_address(address, &container).map_err(ZeckError::InvalidAddress)?;
     let expected_net = network_type(network);
 
     // The regtest harness derives destinations under regtest parameters, so
@@ -83,13 +109,28 @@ pub fn validate_destination_address(
         return Err(ZeckError::UnsupportedDestination);
     }
 
-    Ok(AddressInfo {
+    let info = AddressInfo {
         encoded: address.to_owned(),
-        is_unified,
+        is_unified: true,
         has_orchard,
         has_sapling,
         has_transparent,
         destination_ok,
+    };
+    Ok((info, container))
+}
+
+/// Decode the actual payment address. A receiver typecode alone does not
+/// establish that its key bytes are valid. Use the same network check as
+/// the sweep proposal, including its explicit regtest harness exception.
+pub fn orchard_receiver(destination: &str, network: ZeckNetwork) -> ZeckResult<orchard::Address> {
+    let (_, container) = validated_destination(destination, network)?;
+    let ua = zcash_keys::address::UnifiedAddress::try_from(container)
+        .map_err(|err| ZeckError::MalformedReceiver(err.to_owned()))?;
+    ua.orchard().copied().ok_or_else(|| {
+        ZeckError::InvalidAddress(
+            "use a Unified Address with an Orchard receiver for payments to Ironwood".to_owned(),
+        )
     })
 }
 
@@ -129,6 +170,10 @@ pub fn find_sapling_receiver(
 
     let parsed = ZcashAddress::try_from_encoded(destination)
         .map_err(|err| ReceiverLookupError::NotAnAddress(err.to_string()))?;
+
+    if let Ok((_, _, ua)) = unified::Address::decode(destination) {
+        check_recovery_address(destination, &ua).map_err(ReceiverLookupError::NotAnAddress)?;
+    }
 
     struct Found(SaplingReceiver);
     impl TryFromAddress for Found {
@@ -274,13 +319,49 @@ mod tests {
     }
 
     #[test]
+    fn revision_two_recipient_expiry_cannot_be_lost_during_recovery() {
+        use unified::{Address, Container, MetadataItem, Revision, Uitem};
+        let (_, _, ua) = Address::decode(UA_ORCHARD_SAPLING).unwrap();
+        let network = ZeckNetwork::Mainnet;
+        for expiry in [
+            None,
+            Some(MetadataItem::ExpiryHeight(1)),
+            Some(MetadataItem::ExpiryTime(1)),
+            Some(MetadataItem::ExpiryTime(u64::MAX)),
+        ] {
+            let mut items = ua.items_as_parsed().to_vec();
+            let expiring = expiry.is_some();
+            items.extend(expiry.map(Uitem::Metadata));
+            let destination = Address::try_from_items(Revision::R2, items)
+                .unwrap()
+                .encode(&NetworkType::Main);
+            assert_eq!(
+                validate_destination_address(&destination, network).is_err(),
+                expiring
+            );
+            for target in [3_684_999, 3_685_000] {
+                let result = crate::transparent_recovery::validate_transparent_destination(
+                    &destination,
+                    network,
+                    target,
+                );
+                if expiring {
+                    assert!(result.unwrap_err().to_string().contains("expiry"));
+                } else {
+                    result.unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
     fn upper_case_unified_address_rejected() {
-        // R-A7: Bech32m is case-sensitive (case-mixing within the payload is
-        // explicitly disallowed). Upper-casing a valid UA must not round-trip
-        // back to the same address.
+        // R-A7: Argos accepts only the canonical lowercase spelling.
         let upper = UA_ORCHARD_SAPLING.to_ascii_uppercase();
-        // Skip if the test UA happens to already be uppercase (impossible for
-        // a `u1…` prefix, defensive).
+        assert!(matches!(
+            find_sapling_receiver(&upper, ZeckNetwork::Mainnet),
+            Err(ReceiverLookupError::NotAnAddress(_))
+        ));
         assert!(upper.starts_with("U1"));
         let err = validate_destination_address(&upper, ZeckNetwork::Mainnet).unwrap_err();
         assert!(matches!(err, ZeckError::InvalidAddress(_)), "got {err:?}");

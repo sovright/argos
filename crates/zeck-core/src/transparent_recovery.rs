@@ -38,7 +38,12 @@ use tracing::warn;
 use zcash_client_backend::proto::service::{
     compact_tx_streamer_client::CompactTxStreamerClient, GetAddressUtxosArg, GetAddressUtxosReply,
 };
-use zcash_protocol::value::Zatoshis;
+use zcash_primitives::transaction::builder::BundlePadding;
+use zcash_protocol::{
+    consensus::{BlockHeight, NetworkUpgrade, Parameters},
+    value::Zatoshis,
+    PoolType,
+};
 use zcash_transparent::{
     address::TransparentAddress,
     bundle::{OutPoint, TxOut},
@@ -64,7 +69,7 @@ const ADDRESS_BATCH: usize = 50;
 #[derive(Debug, Clone)]
 pub struct TransparentUtxo {
     pub outpoint: OutPoint,
-    pub txout: TxOut,
+    pub txout: TxOut<Zatoshis>,
     pub address: TransparentAddress,
     pub height: u64,
 }
@@ -306,6 +311,23 @@ impl TransparentSweepQuote {
     pub fn plan(&self) -> Option<&TransparentSweepPlan> {
         self.plan.as_ref()
     }
+
+    /// The same pool the builder will use if the quote is still current.
+    pub fn destination_pool(&self) -> PoolType {
+        if uses_ironwood(
+            &crate::workspace::consensus_network(self.network),
+            BlockHeight::from_u32(self.target_height),
+        ) {
+            PoolType::IRONWOOD
+        } else {
+            PoolType::SAPLING
+        }
+    }
+
+    /// Check the receiver even for a dry run, using the quoted target.
+    pub fn validate_destination(&self, destination: &str) -> ZeckResult<()> {
+        validate_transparent_destination(destination, self.network, self.target_height)
+    }
 }
 
 fn transparent_key_addresses(keys: &[ImportedTransparentKey], network: ZeckNetwork) -> Vec<String> {
@@ -335,8 +357,7 @@ pub(crate) fn transparent_address_identity(address: &TransparentAddress) -> [u8;
 fn transparent_input_identity(utxo: &TransparentUtxo) -> Vec<u8> {
     let mut bytes = utxo.outpoint.hash().to_vec();
     bytes.extend_from_slice(&utxo.outpoint.n().to_le_bytes());
-    utxo.txout
-        .write(&mut bytes)
+    zcash_primitives::transaction::components::transparent::write_txout(&mut bytes, &utxo.txout)
         .expect("serializing a TxOut into Vec cannot fail");
     bytes.extend_from_slice(&transparent_address_identity(&utxo.address));
     bytes.extend_from_slice(&utxo.height.to_le_bytes());
@@ -352,6 +373,12 @@ fn transparent_input_set_identity(utxos: &[TransparentUtxo]) -> Vec<Vec<u8>> {
     inputs
 }
 
+pub(crate) fn direct_target_height(tip: u32) -> ZeckResult<u32> {
+    tip.checked_add(1).filter(|_| tip > 0).ok_or_else(|| {
+        ZeckError::Lightwalletd("a usable chain tip is required for a direct sweep".to_owned())
+    })
+}
+
 /// Fetch and cost the exact transparent inputs a standalone CLI sweep will
 /// show before confirmation. No signing or submission takes place.
 pub async fn quote_transparent_only(
@@ -359,14 +386,12 @@ pub async fn quote_transparent_only(
     network: ZeckNetwork,
     lightwalletd_url: &str,
 ) -> ZeckResult<TransparentSweepQuote> {
-    use zcash_protocol::consensus::BlockHeight;
-
     let (mut client, _endpoint, info) =
         crate::lightwalletd::probe_lightwalletd_endpoints_with_retry(lightwalletd_url).await?;
     crate::lightwalletd::validate_lightwalletd_network(network, &info)?;
     let chain_tip = u32::try_from(info.block_height)
         .map_err(|_| ZeckError::Lightwalletd("chain tip height overflowed u32".to_owned()))?;
-    let target_height = chain_tip.saturating_add(1);
+    let target_height = direct_target_height(chain_tip)?;
     let utxos = fetch_transparent_utxos(&mut client, keys, network).await?;
     let report = summarize(&utxos, keys.len(), chain_tip, network);
     let plan = plan_sweep(
@@ -384,33 +409,46 @@ pub async fn quote_transparent_only(
     })
 }
 
-/// The ZIP-317 fee for sweeping `input_count` P2PKH inputs into a single
-/// Sapling output — the transaction `sweep_transparent_only` builds.
-///
-/// One function for the plan and the preview, so the fee a user is shown
-/// before the scan finishes is the fee the builder charges.
-fn zip317_sweep_fee<P: zcash_protocol::consensus::Parameters>(
+/// ZIP 219 disallows depositing transparent funds into Sapling from NU8.
+fn uses_ironwood<P: Parameters>(params: &P, target_height: BlockHeight) -> bool {
+    params.is_nu_active(NetworkUpgrade::Nu8, target_height)
+}
+
+/// The ZIP-317 fee for sweeping P2PKH inputs into one shielded payment.
+fn zip317_sweep_fee<P: Parameters>(
     params: &P,
-    target_height: zcash_protocol::consensus::BlockHeight,
+    target_height: BlockHeight,
     input_count: usize,
 ) -> ZeckResult<u64> {
-    use zcash_primitives::transaction::fees::{zip317::FeeRule, FeeRule as _};
+    use zcash_primitives::transaction::{
+        fees::{
+            transparent::{standard_p2pkh_input_size, InputSize},
+            zip317::FeeRule,
+            FeeRule as _,
+        },
+        TxVersion,
+    };
 
+    let version = TxVersion::suggested_for_height(params, target_height);
     let input_sizes = std::iter::repeat_n(
-        zcash_primitives::transaction::fees::transparent::InputSize::STANDARD_P2PKH,
+        InputSize::Legacy(standard_p2pkh_input_size(version)),
         input_count,
-    )
-    .collect::<Vec<_>>();
+    );
 
-    // A Sapling bundle pads its outputs to `MIN_SHIELDED_OUTPUTS` for
-    // privacy, so the single output we add is billed as more than one. Ask
-    // the bundle type rather than assuming: this is the same call the
-    // builder's own `get_fee` makes, so the two cannot drift. Getting it
-    // wrong underpays the fee and the node rejects the transaction after
-    // the user has been told what it would cost.
-    let sapling_outputs = sapling::builder::BundleType::DEFAULT
-        .num_outputs(0, 1)
-        .map_err(|err| ZeckError::Internal(format!("sizing the Sapling bundle: {err}")))?;
+    // Ask the same bundle types as Builder::get_fee for their padded counts.
+    let (sapling_outputs, ironwood_actions) = if uses_ironwood(params, target_height) {
+        let flags = orchard::bundle::BundleVersion::ironwood_v3().default_flags();
+        let actions = BundlePadding::DEFAULT
+            .bundle_type()
+            .num_actions(flags, 0, 1)
+            .map_err(|err| ZeckError::Internal(format!("sizing the Ironwood bundle: {err}")))?;
+        (0, actions)
+    } else {
+        let outputs = sapling::builder::BundleType::DEFAULT
+            .num_outputs(0, 1)
+            .map_err(|err| ZeckError::Internal(format!("sizing the Sapling bundle: {err}")))?;
+        (outputs, 0)
+    };
 
     let fee = FeeRule::standard()
         .fee_required(
@@ -422,17 +460,29 @@ fn zip317_sweep_fee<P: zcash_protocol::consensus::Parameters>(
             0,
             sapling_outputs,
             0,
-            0,
+            ironwood_actions,
         )
         .map_err(|err| ZeckError::Wallet(format!("computing the ZIP-317 fee failed: {err:?}")))?;
     Ok(u64::from(fee))
 }
 
-/// [`zip317_sweep_fee`] for a preview, which has a network but no chain tip.
-/// ZIP-317's standard rule does not vary by height past NU5, so NU5
-/// activation stands in for it.
-pub fn transparent_sweep_fee(network: ZeckNetwork, input_count: usize) -> ZeckResult<u64> {
-    use zcash_protocol::consensus::{NetworkUpgrade, Parameters as _};
+/// Price the intended inclusion block. Both the ZIP-317 schedule and the
+/// destination pool depend on the network and target height.
+pub fn transparent_sweep_fee_at_height(
+    network: ZeckNetwork,
+    target_height: u32,
+    input_count: usize,
+) -> ZeckResult<u64> {
+    zip317_sweep_fee(
+        &crate::workspace::consensus_network(network),
+        BlockHeight::from_u32(target_height),
+        input_count,
+    )
+}
+
+/// Price a historical NU5 fixture. Live callers must supply the target height.
+#[cfg(test)]
+pub(crate) fn transparent_sweep_fee(network: ZeckNetwork, input_count: usize) -> ZeckResult<u64> {
     let params = crate::workspace::consensus_network(network);
     let height = params
         .activation_height(NetworkUpgrade::Nu5)
@@ -450,9 +500,9 @@ pub fn transparent_sweep_fee(network: ZeckNetwork, input_count: usize) -> ZeckRe
 /// Returns `None` when the wallet holds nothing. Returns an error when the
 /// balance cannot cover its own fee — the honest answer for dust, rather
 /// than building a transaction the network will reject.
-pub fn plan_sweep<P: zcash_protocol::consensus::Parameters>(
+pub fn plan_sweep<P: Parameters>(
     params: &P,
-    target_height: zcash_protocol::consensus::BlockHeight,
+    target_height: BlockHeight,
     utxos: &[TransparentUtxo],
 ) -> ZeckResult<Option<TransparentSweepPlan>> {
     if utxos.is_empty() {
@@ -513,15 +563,11 @@ pub fn plan_sweep<P: zcash_protocol::consensus::Parameters>(
     }))
 }
 
-/// Refuse, before anything is broadcast, a destination a seedless sweep's
-/// transparent leg cannot pay.
+/// Early screen before the caller has a chain tip. Either receiver can
+/// be useful, depending on height. This alone does not authorize a sweep.
 ///
-/// The imported sweep sends its Sapling legs first and its transparent leg
-/// last, and only the transparent leg needs a Sapling receiver. An
-/// Orchard-only address used to pass every check up to that point, so the
-/// Sapling legs broadcast and the transparent funds were then left behind.
-/// A key set with no transparent keys has no transparent leg and is not
-/// constrained.
+/// Mixed sweeps must call [`validate_transparent_destination`] at the
+/// direct leg's target before signing any earlier leg.
 pub fn refuse_destination_the_transparent_leg_cannot_reach(
     keys: &argos_wallet_import::ImportedKeys,
     destination: &str,
@@ -530,16 +576,53 @@ pub fn refuse_destination_the_transparent_leg_cannot_reach(
     if keys.transparent.is_empty() {
         return Ok(());
     }
-    sapling_receiver(destination, network).map(|_| ())
+    match sapling_receiver(destination, network) {
+        Err(ZeckError::UnsupportedDestination) => {
+            crate::address::orchard_receiver(destination, network).map(|_| ())
+        }
+        result => result.map(|_| ()),
+    }
 }
 
-/// Extract the Sapling receiver from a destination address.
-///
-/// The sweep pays into a Sapling output: a bundle with outputs but no
-/// spends needs only an empty-tree anchor, whereas Orchard additionally
-/// requires `orchard_anchor` / `ironwood_anchor` / bundle-type wiring under
-/// NU6.3. Sapling is the conservative choice, and every UA that carries a
-/// Sapling receiver — the common case — is reachable.
+/// The single shielded destination of a direct transparent sweep.
+#[derive(Debug, Clone, Copy)]
+pub enum TransparentRecipient {
+    Sapling(sapling::PaymentAddress),
+    Ironwood(orchard::Address),
+}
+
+impl From<sapling::PaymentAddress> for TransparentRecipient {
+    fn from(address: sapling::PaymentAddress) -> Self {
+        Self::Sapling(address)
+    }
+}
+
+/// Resolve the receiver once the intended inclusion height is known.
+/// Never fall back from Ironwood to Sapling or to a transparent receiver.
+pub fn transparent_receiver(
+    destination: &str,
+    network: ZeckNetwork,
+    target_height: u32,
+) -> ZeckResult<TransparentRecipient> {
+    if uses_ironwood(
+        &crate::workspace::consensus_network(network),
+        BlockHeight::from_u32(target_height),
+    ) {
+        crate::address::orchard_receiver(destination, network).map(TransparentRecipient::Ironwood)
+    } else {
+        sapling_receiver(destination, network).map(TransparentRecipient::Sapling)
+    }
+}
+
+pub fn validate_transparent_destination(
+    destination: &str,
+    network: ZeckNetwork,
+    target_height: u32,
+) -> ZeckResult<()> {
+    transparent_receiver(destination, network, target_height).map(|_| ())
+}
+
+/// Extract the Sapling receiver for a sweep targeting a block before NU8.
 pub fn sapling_receiver(
     destination: &str,
     network: ZeckNetwork,
@@ -570,33 +653,41 @@ pub fn sapling_receiver(
     }
 }
 
-/// Build and sign a sweep of every supplied UTXO into one Sapling output.
+/// Build and sign a sweep of every supplied UTXO into one shielded payment.
 ///
 /// Does not broadcast: the caller decides that, so a dry run and a real
 /// sweep share this code and can only diverge in whether they transmit.
 #[allow(clippy::too_many_arguments)]
 pub fn build_sweep_transaction<P, SP, OP>(
     params: &P,
-    target_height: zcash_protocol::consensus::BlockHeight,
+    target_height: BlockHeight,
     utxos: &[TransparentUtxo],
     keys: &[ImportedTransparentKey],
     plan: &TransparentSweepPlan,
-    recipient: sapling::PaymentAddress,
+    recipient: impl Into<TransparentRecipient>,
     spend_prover: &SP,
     output_prover: &OP,
 ) -> ZeckResult<zcash_primitives::transaction::Transaction>
 where
-    P: zcash_protocol::consensus::Parameters,
+    P: Parameters,
     SP: sapling::prover::SpendProver,
     OP: sapling::prover::OutputProver,
 {
     use crate::workspace::wallet_rng;
     use zcash_primitives::transaction::{
-        builder::{BuildConfig, Builder, BundlePadding},
-        fees::zip317::FeeRule,
+        builder::{BuildConfig, Builder},
+        fees::zip317::{FeeError, FeeRule},
     };
-    use zcash_protocol::{memo::MemoBytes, value::Zatoshis};
-    use zcash_transparent::builder::TransparentSigningSet;
+    use zcash_protocol::memo::MemoBytes;
+    use zcash_transparent::builder::{NoPqKeys, TransparentSigningSet};
+
+    let recipient = recipient.into();
+    let ironwood = uses_ironwood(params, target_height);
+    if ironwood != matches!(recipient, TransparentRecipient::Ironwood(_)) {
+        return Err(ZeckError::InvalidAddress(
+            "transparent sweeps require a Sapling receiver before NU8 and an Orchard receiver for Ironwood from NU8".to_owned(),
+        ));
+    }
 
     // No shielded spends, so the anchor is never checked against anything;
     // an empty tree is the correct value rather than a placeholder.
@@ -604,9 +695,9 @@ where
         params,
         target_height,
         BuildConfig::Standard {
-            sapling_anchor: Some(sapling::Anchor::empty_tree()),
+            sapling_anchor: (!ironwood).then(sapling::Anchor::empty_tree),
             orchard_anchor: None,
-            ironwood_anchor: None,
+            ironwood_anchor: ironwood.then(orchard::Anchor::empty_tree),
             orchard_padding: BundlePadding::DEFAULT,
             ironwood_padding: BundlePadding::DEFAULT,
         },
@@ -638,17 +729,15 @@ where
 
     let output_value = Zatoshis::from_u64(plan.output_zatoshis)
         .map_err(|_| ZeckError::Internal("planned output value is out of range".to_owned()))?;
-    builder
-        .add_sapling_output::<zcash_primitives::transaction::fees::zip317::FeeError>(
-            // No outgoing viewing key: nothing in this wallet should be
-            // able to decrypt the output afterwards, and there is no
-            // account here whose OVK would be meaningful.
-            None,
-            recipient,
-            output_value,
-            MemoBytes::empty(),
-        )
-        .map_err(|err| ZeckError::Wallet(format!("adding the Sapling output: {err:?}")))?;
+    // A direct sweep has no account to supply an outgoing viewing key.
+    match recipient {
+        TransparentRecipient::Sapling(address) => builder
+            .add_sapling_output::<FeeError>(None, address, output_value, MemoBytes::empty())
+            .map_err(|err| ZeckError::Wallet(format!("adding the Sapling output: {err:?}")))?,
+        TransparentRecipient::Ironwood(address) => builder
+            .add_ironwood_output::<FeeError>(None, address, output_value, MemoBytes::empty())
+            .map_err(|err| ZeckError::Wallet(format!("adding the Ironwood output: {err:?}")))?,
+    }
 
     let fee_rule = FeeRule::standard();
 
@@ -670,6 +759,7 @@ where
     let result = builder
         .build(
             &signing_set,
+            &NoPqKeys,
             // No shielded spends: no Sapling or Orchard spend authority
             // is required, which is exactly why a transparent-only wallet
             // needs no account.
@@ -746,28 +836,48 @@ pub(crate) fn check_transparent_fee(
 /// lifetime becomes shorter with 25-second blocks.
 pub const TRANSPARENT_QUOTE_MAX_AGE_BLOCKS: u32 = 20;
 
-/// A quote stays executable while the consensus branch (and so the
-/// transaction version and fee rule) is unchanged and the tip has moved by
-/// at most [`TRANSPARENT_QUOTE_MAX_AGE_BLOCKS`] in either direction.
+/// A quote stays executable while the consensus branch and fee schedule
+/// are unchanged and the tip has moved by at most
+/// [`TRANSPARENT_QUOTE_MAX_AGE_BLOCKS`] in either direction.
 pub(crate) fn require_quote_height_current(
     network: ZeckNetwork,
     quoted_target: u32,
     current_target: u32,
 ) -> ZeckResult<()> {
-    use zcash_protocol::consensus::{BlockHeight, BranchId};
-
-    let params = crate::workspace::consensus_network(network);
-    if BranchId::for_height(&params, BlockHeight::from_u32(quoted_target))
-        != BranchId::for_height(&params, BlockHeight::from_u32(current_target))
-    {
-        return Err(ZeckError::StaleSweepProposal(
-            "a network upgrade activated after review; quote again".to_owned(),
-        ));
-    }
     if current_target.abs_diff(quoted_target) > TRANSPARENT_QUOTE_MAX_AGE_BLOCKS {
         return Err(ZeckError::StaleSweepProposal(format!(
             "the transparent sweep quote is more than {TRANSPARENT_QUOTE_MAX_AGE_BLOCKS} blocks old; quote again"
         )));
+    }
+    require_same_sweep_rules(
+        network,
+        BlockHeight::from_u32(quoted_target),
+        BlockHeight::from_u32(current_target),
+    )
+}
+
+/// A long mixed-wallet sweep may outlast the standalone review window.
+/// The branch and fee rule still have to match the reviewed direct leg.
+pub(crate) fn require_same_sweep_rules(
+    network: ZeckNetwork,
+    reviewed: BlockHeight,
+    current: BlockHeight,
+) -> ZeckResult<()> {
+    use zcash_primitives::transaction::fees::zip317::marginal_fee;
+    use zcash_protocol::consensus::BranchId;
+
+    let params = crate::workspace::consensus_network(network);
+    if BranchId::for_height(&params, reviewed) != BranchId::for_height(&params, current) {
+        return Err(ZeckError::StaleSweepProposal(
+            "network rules changed since the scan or review. Rescan and request a new quote"
+                .to_owned(),
+        ));
+    }
+    // ZIP 2009 can change the marginal fee within a consensus branch.
+    if marginal_fee(&params, reviewed) != marginal_fee(&params, current) {
+        return Err(ZeckError::StaleSweepProposal(
+            "the network fee schedule changed. Rescan and request a new quote".to_owned(),
+        ));
     }
     Ok(())
 }
@@ -785,21 +895,19 @@ pub async fn sweep_transparent_only_from_quote(
     max_fee_zatoshis: Option<u64>,
     quote: &TransparentSweepQuote,
 ) -> ZeckResult<Option<TransparentSweepOutcome>> {
-    use zcash_protocol::consensus::BlockHeight;
-
-    sapling_receiver(destination, network)?;
     if network != quote.network || transparent_key_addresses(keys, network) != quote.key_addresses {
         return Err(ZeckError::StaleSweepProposal(
             "transparent sweep source keys or network changed after review".to_owned(),
         ));
     }
+    quote.validate_destination(destination)?;
 
     let (mut client, _endpoint, info) =
         crate::lightwalletd::probe_lightwalletd_endpoints_with_retry(lightwalletd_url).await?;
     crate::lightwalletd::validate_lightwalletd_network(network, &info)?;
     let chain_tip = u32::try_from(info.block_height)
         .map_err(|_| ZeckError::Lightwalletd("chain tip height overflowed u32".to_owned()))?;
-    let current_target = chain_tip.saturating_add(1);
+    let current_target = direct_target_height(chain_tip)?;
     require_quote_height_current(network, quote.target_height, current_target)?;
     let current_utxos = fetch_transparent_utxos(&mut client, keys, network).await?;
     if transparent_input_set_identity(&current_utxos)
@@ -851,11 +959,6 @@ pub(crate) async fn sweep_transparent_only_reviewed(
     reviewed_inputs: Option<(&[TransparentUtxo], &TransparentSweepPlan, u32)>,
 ) -> ZeckResult<Option<TransparentSweepOutcome>> {
     use zcash_proofs::prover::LocalTxProver;
-    use zcash_protocol::consensus::BlockHeight;
-
-    // Resolve the destination before touching the network: a bad address
-    // should fail instantly, not after a scan.
-    let recipient = sapling_receiver(destination, network)?;
 
     // The reviewed fee against the plan that will be built, before any
     // network or signing work, and before the fee ceiling: a changed fee is
@@ -876,10 +979,13 @@ pub(crate) async fn sweep_transparent_only_reviewed(
     let chain_tip = u32::try_from(info.block_height)
         .map_err(|_| ZeckError::Lightwalletd("chain tip height overflowed u32".to_owned()))?;
     let params = crate::workspace::consensus_network(network);
+    let current_target = BlockHeight::from_u32(direct_target_height(chain_tip)?);
     let target_height = execution_target_height(
-        BlockHeight::from_u32(chain_tip.saturating_add(1)),
+        current_target,
         reviewed_inputs.map(|(_, _, height)| BlockHeight::from_u32(height)),
     );
+    require_same_sweep_rules(network, target_height, current_target)?;
+    let recipient = transparent_receiver(destination, network, target_height.into())?;
     let (utxos, plan) = if let Some((utxos, plan, _)) = reviewed_inputs {
         (utxos.to_vec(), plan.clone())
     } else {
@@ -932,6 +1038,11 @@ pub(crate) async fn sweep_transparent_only_reviewed(
     // be mineable at the next block before any prepared record or network send.
     let tip = crate::nu7::validated_tip_from_client(&mut client, network).await?;
     crate::nu7::validate_transaction_for_tip(network, tip, &tx)?;
+    require_same_sweep_rules(
+        network,
+        target_height,
+        BlockHeight::from_u32(direct_target_height(tip)?),
+    )?;
     Ok(Some(
         submit_transparent_prepared(
             store,
@@ -946,10 +1057,7 @@ pub(crate) async fn sweep_transparent_only_reviewed(
     ))
 }
 
-fn execution_target_height(
-    current: zcash_protocol::consensus::BlockHeight,
-    reviewed: Option<zcash_protocol::consensus::BlockHeight>,
-) -> zcash_protocol::consensus::BlockHeight {
+fn execution_target_height(current: BlockHeight, reviewed: Option<BlockHeight>) -> BlockHeight {
     // The caller validated this concrete target with the reviewed UTXOs and
     // version. A newer lightwalletd tip must not alter the signed transaction
     // after the final quote comparison.
@@ -1112,12 +1220,12 @@ mod sweep_tests {
     use super::tests_support::*;
     use super::*;
     use crate::TxLifecycleState;
-    use zcash_protocol::consensus::{BlockHeight, MAIN_NETWORK};
+    use zcash_protocol::consensus::MAIN_NETWORK;
 
     #[test]
     fn reviewed_direct_build_keeps_validated_height_across_version_boundary() {
         use zcash_primitives::transaction::TxVersion;
-        use zcash_protocol::consensus::{BranchId, NetworkUpgrade, Parameters as _};
+        use zcash_protocol::consensus::BranchId;
 
         let activation = MAIN_NETWORK.activation_height(NetworkUpgrade::Nu5).unwrap();
         let reviewed = BlockHeight::from_u32(u32::from(activation) - 1);
@@ -1133,8 +1241,6 @@ mod sweep_tests {
 
     #[test]
     fn quote_survives_a_new_block_but_not_a_branch_change_or_old_age() {
-        use zcash_protocol::consensus::{NetworkUpgrade, Parameters as _};
-
         let network = ZeckNetwork::Mainnet;
         let activation = u32::from(MAIN_NETWORK.activation_height(NetworkUpgrade::Nu5).unwrap());
         let quoted = activation + 1_000;
@@ -1543,23 +1649,28 @@ mod cumulative_fee_tests {
 mod seedless_destination_tests {
     use super::*;
     use crate::models::ZeckNetwork;
+    use orchard::keys::{FullViewingKey, Scope, SpendingKey};
+    use zcash_address::unified::{Address, Encoding, Receiver, Revision, Uitem};
+    use zcash_protocol::consensus::{BranchId, NetworkType, MAIN_NETWORK};
 
-    /// An Orchard-only unified address, built from a key rather than pasted,
-    /// as `destination_tests` does for Sapling.
-    fn orchard_only_ua() -> String {
-        use zcash_address::unified::{Address, Encoding, Receiver};
-        let sk = orchard::keys::SpendingKey::from_bytes([7u8; 32]).expect("a valid spending key");
-        let fvk = orchard::keys::FullViewingKey::from(&sk);
-        let address = fvk.address_at(0u32, orchard::keys::Scope::External);
-        Address::try_from_items(
-            zcash_address::unified::Revision::R0,
-            vec![Receiver::Orchard(address.to_raw_address_bytes())]
-                .into_iter()
-                .map(zcash_address::unified::Uitem::Data)
-                .collect(),
-        )
-        .expect("an Orchard-only unified address is valid under ZIP 316")
-        .encode(&zcash_protocol::consensus::NetworkType::Main)
+    fn viewing_key() -> FullViewingKey {
+        FullViewingKey::from(&SpendingKey::from_bytes([7u8; 32]).unwrap())
+    }
+
+    fn orchard_ua(network: NetworkType, include_sapling: bool) -> String {
+        let address = viewing_key().address_at(0u32, Scope::External);
+        let mut items = vec![Uitem::Data(Receiver::Orchard(
+            address.to_raw_address_bytes(),
+        ))];
+        if include_sapling {
+            let (_, addr) = sapling::zip32::ExtendedSpendingKey::master(&[7; 32])
+                .unwrap()
+                .default_address();
+            items.push(Uitem::Data(Receiver::Sapling(addr.to_bytes())));
+        }
+        Address::try_from_items(Revision::R0, items)
+            .unwrap()
+            .encode(&network)
     }
 
     fn with_transparent_key() -> argos_wallet_import::ImportedKeys {
@@ -1573,27 +1684,154 @@ mod seedless_destination_tests {
         }
     }
 
-    /// Reported against #231: an Orchard-only address passes the sweep's
-    /// destination check, the Sapling leg broadcasts, and only then does the
-    /// transparent leg fail — a half-finished sweep with the transparent
-    /// funds stranded. Refused before anything moves instead.
     #[test]
-    fn a_destination_the_transparent_leg_cannot_reach_is_refused_up_front() {
-        let err = refuse_destination_the_transparent_leg_cannot_reach(
+    fn pre_scan_accepts_either_receiver_but_refuses_unshielded_destinations() {
+        let transparent = "t1UE73p3WKJRqjMTyFqRKXieX9FkWTNvZhm";
+        assert!(refuse_destination_the_transparent_leg_cannot_reach(
             &with_transparent_key(),
-            &orchard_only_ua(),
+            transparent,
             ZeckNetwork::Mainnet,
         )
-        .expect_err("transparent funds cannot reach an Orchard-only address");
-        assert!(err.to_string().contains("Sapling"), "{err}");
+        .is_err());
+        for destination in [
+            orchard_ua(NetworkType::Main, false),
+            destination_tests::unified_address_for(NetworkType::Main),
+        ] {
+            refuse_destination_the_transparent_leg_cannot_reach(
+                &with_transparent_key(),
+                &destination,
+                ZeckNetwork::Mainnet,
+            )
+            .unwrap();
+        }
 
-        // With no transparent keys there is no transparent leg, and Orchard
-        // is a fine destination for the Sapling legs.
         refuse_destination_the_transparent_leg_cannot_reach(
             &argos_wallet_import::ImportedKeys::default(),
-            &orchard_only_ua(),
+            transparent,
             ZeckNetwork::Mainnet,
         )
         .expect("no transparent leg, nothing to refuse");
+    }
+
+    #[test]
+    fn direct_preflight_uses_the_target_branch_before_any_leg_signs() {
+        for network in [ZeckNetwork::Mainnet, ZeckNetwork::Testnet] {
+            let params = crate::workspace::consensus_network(network);
+            let activation = u32::from(params.activation_height(NetworkUpgrade::Nu8).unwrap());
+            let orchard = orchard_ua(params.network_type(), false);
+            let both = orchard_ua(params.network_type(), true);
+            let sapling = destination_tests::unified_address_for(params.network_type());
+            assert!(validate_transparent_destination(&orchard, network, activation - 1).is_err());
+            assert!(validate_transparent_destination(&sapling, network, activation - 1).is_ok());
+            assert!(validate_transparent_destination(&orchard, network, activation).is_ok());
+            let error =
+                validate_transparent_destination(&sapling, network, activation).unwrap_err();
+            assert!(error.to_string().contains("Orchard"), "{error}");
+            assert!(matches!(
+                transparent_receiver(&both, network, activation - 1),
+                Ok(TransparentRecipient::Sapling(_))
+            ));
+            assert!(matches!(
+                transparent_receiver(&both, network, activation),
+                Ok(TransparentRecipient::Ironwood(_))
+            ));
+            assert!(matches!(
+                require_quote_height_current(network, activation - 1, activation),
+                Err(ZeckError::StaleSweepProposal(_))
+            ));
+            assert!(require_quote_height_current(network, activation, activation - 1).is_err());
+            assert!(require_quote_height_current(network, activation, activation + 1).is_ok());
+        }
+    }
+
+    #[test]
+    fn nu8_requires_valid_orchard_bytes_on_the_right_network() {
+        let activation = MAIN_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let validate = |destination: &str| {
+            validate_transparent_destination(destination, ZeckNetwork::Mainnet, activation.into())
+        };
+        let malformed = Address::try_from_items(
+            Revision::R0,
+            vec![Uitem::Data(Receiver::Orchard([0xff; 43]))],
+        )
+        .unwrap()
+        .encode(&NetworkType::Main);
+        assert!(matches!(
+            validate(&malformed),
+            Err(ZeckError::MalformedReceiver(_))
+        ));
+        assert!(matches!(
+            validate(&orchard_ua(NetworkType::Test, false)),
+            Err(ZeckError::WrongNetwork { .. })
+        ));
+    }
+
+    #[test]
+    fn quote_prices_the_inclusion_block_across_both_fee_changes() {
+        let network = ZeckNetwork::Mainnet;
+        assert!(direct_target_height(0).is_err());
+        assert!(direct_target_height(u32::MAX).is_err());
+        let fee = |height| transparent_sweep_fee_at_height(network, height, 16).unwrap();
+        assert_eq!(fee(3_589_999), 90_000);
+        assert_eq!(fee(3_590_000), 18_000);
+        assert!(require_quote_height_current(network, 3_589_999, 3_590_000).is_err());
+        let activation = u32::from(MAIN_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap());
+        assert_eq!(fee(activation - 1), 18_000);
+        // ZIP 317 revision 3 counts 16 legacy V6 inputs as 15 actions.
+        assert_eq!(fee(direct_target_height(activation - 1).unwrap()), 17_000);
+    }
+
+    #[test]
+    fn nu8_signed_direct_sweep_decrypts_only_in_ironwood_for_the_quoted_amount() {
+        let network = ZeckNetwork::Mainnet;
+        let target = MAIN_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let keys = crate::imported::imported_transparent_keys(&with_transparent_key()).unwrap();
+        let utxos = (1..=16)
+            .map(|i| tests_support::utxo(keys[0].address, 100_000, i))
+            .collect::<Vec<_>>();
+        let plan = plan_sweep(&MAIN_NETWORK, target, &utxos).unwrap().unwrap();
+        let destination = orchard_ua(NetworkType::Main, true);
+        let recipient = transparent_receiver(&destination, network, target.into()).unwrap();
+        let prover = zcash_proofs::prover::LocalTxProver::bundled();
+        let build = |recipient: TransparentRecipient| {
+            build_sweep_transaction(
+                &MAIN_NETWORK,
+                target,
+                &utxos,
+                &keys,
+                &plan,
+                recipient,
+                &prover,
+                &prover,
+            )
+        };
+        let sapling = sapling_receiver(&destination, network).unwrap();
+        assert!(matches!(
+            build(sapling.into()),
+            Err(ZeckError::InvalidAddress(_))
+        ));
+        let signed = build(recipient).unwrap();
+        let mut wire = Vec::new();
+        signed.write(&mut wire).unwrap();
+        let tx = zcash_primitives::transaction::Transaction::read(wire.as_slice(), BranchId::Nu8)
+            .unwrap();
+        assert_eq!(tx.txid(), signed.txid());
+        assert_eq!(tx.consensus_branch_id(), BranchId::Nu8);
+        assert!(tx.sapling_bundle().is_none());
+        assert!(tx.orchard_bundle().is_none());
+        let transparent = tx.transparent_bundle().unwrap();
+        assert_eq!(transparent.input_count(), utxos.len());
+        assert_eq!(transparent.output_count(), 0);
+        let ironwood = tx.ironwood_bundle().unwrap();
+        assert_eq!(ironwood.actions().len(), 2);
+        let fvk = viewing_key();
+        let notes = ironwood.decrypt_outputs_with_keys(&[fvk.to_ivk(Scope::External)]);
+        assert_eq!(notes.len(), 1);
+        let (_, _, note, address, _) = &notes[0];
+        assert_eq!(note.version(), orchard::note::NoteVersion::V3);
+        assert_eq!(*address, fvk.address_at(0u32, Scope::External));
+        assert_eq!(note.value().inner(), plan.output_zatoshis);
+        assert_eq!(1_600_000 - note.value().inner(), 17_000);
+        assert_eq!(plan.fee_zatoshis, 17_000);
     }
 }

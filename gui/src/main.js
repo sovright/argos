@@ -1268,7 +1268,10 @@ async function validateDestination() {
       const pools = [info.has_orchard && "Orchard", info.has_sapling && "Sapling"]
         .filter(Boolean)
         .join(" + ");
-      setStatus("config-status", `✓ Valid Unified Address — receivers: ${pools}`, "success");
+      const nu8 = info.has_orchard
+        ? "Ironwood uses the Orchard receiver from NU8 onward."
+        : "Sweeps of transparent funds require an Orchard receiver from NU8 onward.";
+      setStatus("config-status", `✓ Valid Unified Address — receivers: ${pools}. ${nu8}`, "success");
     }
   } catch (err) {
     setStatus("config-status", `✗ ${err}`, "error");
@@ -1447,8 +1450,8 @@ go back and provide one.",
           sapling_keys: typedSaplingKeys,
           // Checked against the key source before the scan starts.
           sweep_memo: state.memo,
-          // Checked before the scan: a seedless sweep's transparent leg
-          // cannot pay an Orchard-only address.
+          // Check candidate receivers before scanning. Review checks the
+          // receiver the direct transparent leg can pay at the next block.
           destination: state.destination,
         },
       });

@@ -11,8 +11,8 @@
 use argos_wallet_import::{bdb, zcashd::import_zcashd, zcashd::parse_record_key};
 use bip0039::{English, Mnemonic};
 use secrecy::{ExposeSecret, SecretString};
+use zcash_keys::keys::transparent::{AccountPrivKey, NonHardenedChildIndex};
 use zcash_protocol::consensus::TEST_NETWORK;
-use zcash_transparent::keys::{AccountPrivKey, NonHardenedChildIndex};
 use zip32::{AccountId, ChildIndex};
 
 const LEGACY_ACCOUNT: u32 = 0x7FFF_FFFF;
