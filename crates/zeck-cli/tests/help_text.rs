@@ -100,6 +100,10 @@ fn sweep_help_matches_what_each_route_honours() {
         words.contains("a transparent-only wallet can also use a Sapling address"),
         "{h}"
     );
+    assert!(
+        words.contains("A post-quantum transparent output reveals the destination and amount on-chain and cannot carry a memo"),
+        "{h}"
+    );
 }
 
 #[test]

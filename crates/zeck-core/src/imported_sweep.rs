@@ -142,7 +142,15 @@ where
         &LockedInputPolicy::Exclude,
         None,
     )
-    .map_err(|err| ZeckError::TransactionBuild(format!("proposing the Sapling sweep: {err}")))?;
+    .map_err(|err| match err {
+        zcash_client_backend::data_api::error::Error::Proposal(
+            zcash_client_backend::proposal::ProposalError::PqPaymentBelowDustThreshold { .. },
+        ) => ZeckError::BelowDustThreshold(err.to_string()),
+        _ if crate::service::is_insufficient_funds_error(&err) => {
+            ZeckError::BelowDustThreshold(err.to_string())
+        }
+        _ => ZeckError::TransactionBuild(format!("proposing the Sapling sweep: {err}")),
+    })?;
     crate::nu7_limits::bound_send_max(params, proposal)
 }
 
@@ -389,16 +397,10 @@ where
 
     crate::nu7_limits::validate_transaction(params, proposal.min_target_height().into(), &tx)?;
 
-    // Second gate, on the fee the built transaction actually pays.
-    //
-    // `fee_paid` sums every bundle's value balance, so the ZIP-317 output
-    // padding that bills one Sapling output as `MIN_SHIELDED_OUTPUTS` is
-    // counted as it was built rather than as it was assumed — this is the
-    // trap `BundleType::num_outputs` exists to avoid, sidestepped entirely
-    // by measuring instead of predicting. Cross-checking it against the
-    // proposal mirrors `transparent_recovery`, which refuses to sign when
-    // its plan and the builder's `get_fee` disagree: two independent
-    // computations of one number, and a mismatch means one is wrong.
+    crate::nu7_limits::verify_wallet_payment(params, proposal.steps().first(), &tx)?;
+
+    // Before V7, fee_paid sums bundle value balances. V7 records the fee
+    // explicitly, so the separate output comparison above is essential.
     let actual_fee_zatoshis = transaction_fee_zatoshis(&tx)?;
     if actual_fee_zatoshis != planned_fee_zatoshis {
         return Err(ZeckError::Internal(format!(
@@ -460,15 +462,15 @@ fn enforce_sapling_fee_floor(max_fee_zatoshis: Option<u64>) -> ZeckResult<()> {
 /// Read off the transaction rather than recomputed, so it cannot restate
 /// the planner's assumptions back at it.
 fn transaction_fee_zatoshis(tx: &Transaction) -> ZeckResult<u64> {
-    // `fee_paid` needs the value of every transparent input, which only the
-    // chain knows. This sweep spends Sapling notes exclusively, so there
-    // should be no transparent bundle at all; if one appears, the fee is
-    // unverifiable and the transaction must not be broadcast rather than be
-    // waved through on an assumed value.
-    if tx.transparent_bundle().is_some() {
+    // Transparent outputs can pay the recipient. All inputs must be Sapling
+    // notes, including when V7 provides an explicit fee.
+    if tx
+        .transparent_bundle()
+        .is_some_and(|bundle| bundle.input_count() != 0 || !bundle.vout().is_empty())
+    {
         return Err(ZeckError::Internal(
-            "the imported Sapling sweep produced a transparent bundle, whose fee cannot be \
-             verified without the values of the outputs it spends; refusing to broadcast"
+            "the imported Sapling sweep produced a transparent input or legacy output; refusing to \
+             broadcast"
                 .to_owned(),
         ));
     }
@@ -752,12 +754,7 @@ impl SaplingAccountRunner for RealSaplingAccountRunner<'_> {
         };
         let tx = match built {
             Ok(tx) => tx,
-            Err(err)
-                if self.planned.is_none()
-                    && crate::service::is_insufficient_funds_error(&err.to_string()) =>
-            {
-                return Ok(None)
-            }
+            Err(ZeckError::BelowDustThreshold(_)) if self.planned.is_none() => return Ok(None),
             Err(err) => return Err(err),
         };
         let mut raw = Vec::new();

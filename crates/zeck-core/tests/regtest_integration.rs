@@ -223,7 +223,15 @@ async fn standalone_transparent_quote_refuses_same_fee_outpoint_swap_before_sign
         .await
         .unwrap();
     let keys = [key];
-    let quote = quote_transparent_only(&keys, ZeckNetwork::Testnet, &fake.url)
+    let destination = argos_core::derive_accounts(
+        &SecretString::new("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".to_owned()),
+        ZeckNetwork::Testnet,
+        1,
+    )
+    .unwrap()[0]
+        .unified_address
+        .clone();
+    let quote = quote_transparent_only(&keys, ZeckNetwork::Testnet, &fake.url, &destination)
         .await
         .unwrap();
     let plan = quote.plan().unwrap();
@@ -239,14 +247,6 @@ async fn standalone_transparent_quote_refuses_same_fee_outpoint_swap_before_sign
         argos_core::service::NetworkOperationGuard::acquire(&data_dir, ZeckNetwork::Testnet)
             .unwrap();
     let mut log = registry.open_broadcast_log().unwrap();
-    let destination = argos_core::derive_accounts(
-        &SecretString::new("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".to_owned()),
-        ZeckNetwork::Testnet,
-        1,
-    )
-    .unwrap()[0]
-        .unified_address
-        .clone();
     let error = sweep_transparent_only_from_quote(
         &mut log,
         &keys,

@@ -10,6 +10,7 @@ use zcash_client_backend::{
     proposal::{Proposal, ShieldedInputs, Step},
     wallet::{Note, ReceivedNote},
 };
+use zcash_keys::address::Address;
 use zcash_primitives::transaction::{
     builder::BundlePadding,
     coinbase,
@@ -23,6 +24,7 @@ use zcash_protocol::{
     value::Zatoshis,
     PoolType,
 };
+use zcash_transparent::bundle::pq;
 
 use crate::error::{ZeckError, ZeckResult};
 
@@ -148,10 +150,187 @@ fn validate_zip218<P: Parameters, N>(
     Ok(())
 }
 
+/// A send-max spends only shielded notes. Its sole possible transparent
+/// payment is a ZIP 273 recipient, whose 42-byte output costs two ZIP 317
+/// actions. A shielded donation is accounted for by the padded bundle counts.
+fn send_max_fee<P: Parameters>(
+    params: &P,
+    height: BlockHeight,
+    rule: &StandardFeeRule,
+    count: ShieldedCounts,
+    pays_pq: bool,
+) -> ZeckResult<Zatoshis> {
+    rule.fee_required(
+        params,
+        height,
+        [],
+        pays_pq.then_some(pq::OUTPUT_BYTES),
+        count.sapling_spends,
+        count.sapling_outputs,
+        count.orchard,
+        count.ironwood,
+    )
+    .map_err(build_error)
+}
+
+fn check_pq_version<P: Parameters>(
+    params: &P,
+    height: BlockHeight,
+    version: Option<TxVersion>,
+) -> ZeckResult<()> {
+    // NU8 still defaults to v6. A PQ proposal must explicitly select v7.
+    if version != Some(TxVersion::V7)
+        || !TxVersion::V7.valid_in_branch(BranchId::for_height(params, height))
+    {
+        return Err(build_error(
+            "PQ payments require a version 7 transaction at NU8 or later",
+        ));
+    }
+    Ok(())
+}
+
+/// A reviewed transparent payment in a wallet proposal always goes to a
+/// single PQ receiver. An optional shielded donation precedes that payment.
+fn planned_pq_output<P: Parameters, N>(
+    params: &P,
+    step: &Step<N>,
+) -> ZeckResult<Option<pq::Output<Zatoshis>>> {
+    if !step.output_in_pool(PoolType::TRANSPARENT) {
+        return Ok(None);
+    }
+    let payments = step.transaction_request().payments();
+    let (&recipient_index, payment) = payments
+        .last_key_value()
+        .ok_or_else(|| build_error("missing PQ payment"))?;
+    if payments.len() > 2
+        || recipient_index != payments.len() - 1
+        || step.payment_pools().get(&recipient_index) != Some(&PoolType::TRANSPARENT)
+        || step.output_count_in_pool(PoolType::TRANSPARENT) != 1
+        || step.shielded_inputs().is_none()
+        || step.input_in_pool(PoolType::TRANSPARENT)
+        || !step.prior_step_inputs().is_empty()
+        || step.change_in_pool(PoolType::TRANSPARENT)
+        || step
+            .balance()
+            .proposed_change()
+            .iter()
+            .any(|c| c.value() != Zatoshis::ZERO)
+    {
+        return Err(build_error(
+            "expected an independent shielded sweep to one PQ recipient",
+        ));
+    }
+    let recipient = Address::try_from_zcash_address(params, payment.recipient_address().clone())
+        .map_err(build_error)?;
+    let Address::Unified(ua) = recipient else {
+        return Err(build_error("a PQ payment requires a Unified Address"));
+    };
+    let receiver = ua
+        .pq_p2sh()
+        .filter(|_| ua.orchard().is_none() && ua.sapling().is_none())
+        .ok_or_else(|| build_error("transparent sweep payment requires a PQ-only recipient"))?;
+    crate::address::check_pq_protocol(receiver)?;
+    let amount = payment
+        .amount()
+        .ok_or_else(|| build_error("PQ payment has no amount"))?;
+    crate::address::check_pq_amount(amount.into_u64())?;
+    Ok(Some(zcash_keys::keys::transparent::pq::receiver_output(
+        receiver, amount,
+    )))
+}
+
+/// Verify signed wallet transactions against the matching reviewed step.
+/// V7 has an explicit fee, so a fee comparison alone cannot check the
+/// output value, scheme or commitment. No wallet sweep pays a legacy address.
+pub(crate) fn verify_wallet_payment<P: Parameters, N>(
+    params: &P,
+    step: &Step<N>,
+    tx: &Transaction,
+) -> ZeckResult<()> {
+    let expected = planned_pq_output(params, step)?;
+    let bundle = tx.transparent_bundle();
+    if bundle.is_some_and(|b| !b.vout().is_empty() || !b.pq_inputs().is_empty())
+        || bundle.map_or(&[][..], |b| b.pq_outputs()) != expected.as_slice()
+    {
+        return Err(build_error(
+            "signed transparent outputs differ from the reviewed payment",
+        ));
+    }
+    if expected.is_some() {
+        let fee = tx
+            .fee_paid::<zcash_protocol::value::BalanceError, _>(|_| Ok(None))
+            .map_err(build_error)?;
+        if tx.version() != TxVersion::V7
+            || bundle.is_some_and(|b| b.input_count() != 0)
+            || fee != Some(step.balance().fee_required())
+        {
+            return Err(build_error(
+                "signed PQ transaction differs from its reviewed inputs, fee or version",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A new Ironwood note must be able to pay at least the conventional cost
+/// of a single padded withdrawal and leave a relayable PQ output.
+pub(crate) fn pq_follow_up_minimum<P: Parameters>(
+    params: &P,
+    height: BlockHeight,
+) -> ZeckResult<u64> {
+    let actions = BundlePadding::DEFAULT
+        .bundle_type()
+        .num_actions(
+            orchard::bundle::BundleVersion::ironwood_v3().default_flags(),
+            1,
+            0,
+        )
+        .map_err(build_error)?;
+    let fee = send_max_fee(
+        params,
+        height,
+        &StandardFeeRule::Zip317,
+        ShieldedCounts {
+            ironwood: actions,
+            ..Default::default()
+        },
+        true,
+    )?;
+    Ok(fee.into_u64()
+        + zcash_primitives::transaction::fees::transparent::PQ_OUTPUT_DUST_THRESHOLD.into_u64())
+}
+
+fn validate_pq_payments<P: Parameters, N>(
+    params: &P,
+    proposal: &Proposal<StandardFeeRule, N>,
+) -> ZeckResult<()> {
+    let height = BlockHeight::from(proposal.min_target_height());
+    for step in proposal.steps() {
+        // Only the selected payment pool matters. An Orchard UA can carry a
+        // PQ receiver while receiving shielded funds in Ironwood.
+        if planned_pq_output(params, step)?.is_none() {
+            continue;
+        }
+        check_pq_version(params, height, proposal.proposed_version())?;
+        let expected = send_max_fee(
+            params,
+            height,
+            proposal.fee_rule(),
+            counts(params, height, step)?,
+            true,
+        )?;
+        if step.balance().fee_required() != expected {
+            return Err(build_error("PQ sweep fee does not match ZIP 317"));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_proposal<P: Parameters, N>(
     params: &P,
     proposal: &Proposal<StandardFeeRule, N>,
 ) -> ZeckResult<()> {
+    validate_pq_payments(params, proposal)?;
     validate_zip219(params, proposal)?;
     if params.is_nu_active(NetworkUpgrade::Nu8, proposal.min_target_height().into())
         && mixes_sapling_spends(proposal)
@@ -169,6 +348,15 @@ pub(crate) fn validate_transaction<P: Parameters>(
     target_height: BlockHeight,
     tx: &Transaction,
 ) -> ZeckResult<()> {
+    if let Some(bundle) = tx
+        .transparent_bundle()
+        .filter(|b| !b.pq_outputs().is_empty())
+    {
+        check_pq_version(params, target_height, Some(tx.version()))?;
+        for output in bundle.pq_outputs() {
+            crate::address::check_pq_amount(u64::from(output.value()))?;
+        }
+    }
     if params.is_nu_active(NetworkUpgrade::Nu8, target_height) {
         // Only v7 requires the delta map. Earlier versions can omit a
         // derivable entry even when valueBalanceSapling is nonzero.
@@ -283,6 +471,7 @@ pub(crate) fn bound_send_max<P: Parameters, N: Clone>(
     let height = BlockHeight::from(proposal.min_target_height());
     // Splitting can drop zero-valued change or separate inputs by pool. It
     // must never turn a forbidden ZIP 219 proposal into an accepted sweep.
+    validate_pq_payments(params, &proposal)?;
     validate_zip219(params, &proposal)?;
     let separate_sapling =
         params.is_nu_active(NetworkUpgrade::Nu8, height) && mixes_sapling_spends(&proposal);
@@ -392,19 +581,13 @@ pub(crate) fn bound_send_max<P: Parameters, N: Clone>(
         let candidate = make_step(Zatoshis::ZERO)?;
         let count = counts(params, height, &candidate)?;
         count.validate()?;
-        let fee = proposal
-            .fee_rule()
-            .fee_required(
-                params,
-                height,
-                [],
-                [],
-                count.sapling_spends,
-                count.sapling_outputs,
-                count.orchard,
-                count.ironwood,
-            )
-            .map_err(build_error)?;
+        let fee = send_max_fee(
+            params,
+            height,
+            proposal.fee_rule(),
+            count,
+            candidate.output_in_pool(PoolType::TRANSPARENT),
+        )?;
         steps.push(make_step(fee)?);
     }
     let bounded = Proposal::multi_step(
@@ -709,6 +892,217 @@ mod tests {
             total_fee
         );
         total_fee
+    }
+
+    fn pq_address(orchard: Option<orchard::Address>) -> zcash_address::ZcashAddress {
+        use zcash_address::unified::{PqP2shReceiver, PqScheme};
+        zcash_keys::address::UnifiedAddress::from_pq_p2sh_receiver(
+            orchard,
+            PqP2shReceiver::from_parts(PqScheme::BONSAI, [7; 32]),
+            None,
+            None,
+        )
+        .to_zcash_address(zcash_protocol::consensus::NetworkType::Main)
+    }
+
+    fn pq_proposal(
+        values: &[u64],
+        height: BlockHeight,
+        recipient: zcash_address::ZcashAddress,
+        fee: u64,
+        donation: u64,
+    ) -> Proposal<StandardFeeRule, u32> {
+        let template = sapling_values_proposal(values, height, None);
+        let step = template.steps().first();
+        let mut payments = vec![];
+        let mut pools = std::collections::BTreeMap::new();
+        if donation != 0 {
+            payments.push(
+                zip321::Payment::new(
+                    multi_pool_proposal([0, 0, 1], height)
+                        .steps()
+                        .first()
+                        .transaction_request()
+                        .payments()[&0]
+                        .recipient_address()
+                        .clone(),
+                    Some(Zatoshis::from_u64(donation).unwrap()),
+                    Some(zcash_protocol::memo::MemoBytes::empty()),
+                    None,
+                    None,
+                    vec![],
+                )
+                .unwrap(),
+            );
+            pools.insert(0, PoolType::IRONWOOD);
+        }
+        pools.insert(payments.len(), PoolType::TRANSPARENT);
+        payments.push(
+            zip321::Payment::new(
+                recipient,
+                Some(Zatoshis::from_u64(values.iter().sum::<u64>() - fee - donation).unwrap()),
+                None,
+                None,
+                None,
+                vec![],
+            )
+            .unwrap(),
+        );
+        Proposal::single_step(
+            zip321::TransactionRequest::new(payments).unwrap(),
+            pools,
+            vec![],
+            step.shielded_inputs().cloned(),
+            step.anchor_height().unwrap(),
+            TransactionBalance::new(vec![], Zatoshis::from_u64(fee).unwrap()).unwrap(),
+            StandardFeeRule::Zip317,
+            height.into(),
+            template.confirmations_policy(),
+            false,
+            true,
+        )
+        .unwrap()
+        .with_proposed_version(Some(TxVersion::V7))
+    }
+
+    #[test]
+    fn pq_send_max_checks_activation_version_dust_and_exact_fee_without_splitting() {
+        let params = zcash_protocol::consensus::MAIN_NETWORK;
+        let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let proposal = |height, gross, fee| pq_proposal(&[gross], height, pq_address(None), fee, 0);
+        let valid = proposal(height, 4_057, 4_000);
+        validate_proposal(&params, &valid).unwrap();
+        for version in [None, Some(TxVersion::V6)] {
+            assert!(bound_send_max(&params, valid.clone().with_proposed_version(version)).is_err());
+        }
+        assert_eq!(bound_send_max(&params, valid).unwrap().steps().len(), 1);
+        for invalid in [
+            proposal(height - 1, 4_057, 4_000),
+            proposal(height, 4_056, 4_000),
+            proposal(height, 100_000, 3_999),
+            proposal(height, 100_000, 4_001),
+        ] {
+            assert!(validate_proposal(&params, &invalid).is_err());
+            assert!(bound_send_max(&params, invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn signed_pq_output_is_checked_at_the_inclusion_height() {
+        use zcash_primitives::transaction::TransactionData;
+        use zcash_protocol::value::ZatBalance;
+        use zcash_transparent::bundle::{self, OutPoint, TxIn};
+
+        let params = zcash_protocol::consensus::MAIN_NETWORK;
+        let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        for amount in [56, 57] {
+            let transparent = bundle::Bundle::from_parts(
+                vec![TxIn::from_parts(
+                    OutPoint::new([9; 32], 0),
+                    Default::default(),
+                    u32::MAX,
+                )],
+                vec![],
+                vec![],
+                vec![pq::Output::new(
+                    Zatoshis::from_u64(amount).unwrap(),
+                    pq::Scheme::BONSAI,
+                    pq::Commitment::from_bytes([7; 32]),
+                )],
+                bundle::Authorized,
+            );
+            let tx = TransactionData::from_parts_v7_balanced(
+                BranchId::Nu8,
+                0,
+                height,
+                ZatBalance::from_u64(2_000).unwrap(),
+                |_| Some(Zatoshis::from_u64(amount + 2_000).unwrap()),
+                Zatoshis::ZERO,
+                Some(transparent),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+            .freeze()
+            .unwrap();
+            assert!(validate_transaction(&params, height - 1, &tx).is_err());
+            assert_eq!(
+                validate_transaction(&params, height, &tx).is_ok(),
+                amount == 57
+            );
+        }
+    }
+
+    #[test]
+    fn pq_receiver_never_overrides_orchard_delivery() {
+        let params = zcash_protocol::consensus::MAIN_NETWORK;
+        let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let sk = orchard::keys::SpendingKey::from_bytes([0x2a; 32]).unwrap();
+        let orchard =
+            orchard::keys::FullViewingKey::from(&sk).address_at(0u32, zip32::Scope::External);
+        let recipient = pq_address(Some(orchard));
+        let shielded = sapling_values_proposal(&[100_000], height, Some(recipient.clone()));
+        validate_proposal(&params, &shielded).unwrap();
+        let transparent = pq_proposal(&[100_000], height, recipient, 4_000, 0);
+        assert!(bound_send_max(&params, transparent).is_err());
+    }
+
+    #[test]
+    fn pq_batches_preserve_v7_and_charge_for_each_output_with_or_without_donation() {
+        let params = zcash_protocol::consensus::MAIN_NETWORK;
+        let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let recipient = pq_address(None);
+        for (donation, extra_actions) in [(0, 2), (100_000, 4)] {
+            let original = pq_proposal(
+                &[100_000; 299],
+                height,
+                recipient.clone(),
+                (299 + extra_actions) * 1_000,
+                donation,
+            );
+            let bounded = bound_send_max(&params, original).unwrap();
+            assert_eq!(bounded.steps().len(), 2);
+            for (i, step) in bounded.steps().iter().enumerate() {
+                let independent = independent_step(&bounded, i).unwrap();
+                assert_eq!(independent.proposed_version(), Some(TxVersion::V7));
+                validate_proposal(&params, &independent).unwrap();
+                let spends = step.input_count_in_pool(PoolType::SAPLING) as u64;
+                let fee = u64::from(step.balance().fee_required());
+                assert_eq!(fee, (spends + extra_actions) * 1_000);
+                let payments = step.transaction_request().payments();
+                let payment = &payments[&usize::from(donation > 0)];
+                assert_eq!(payment.recipient_address(), &recipient);
+                assert!(payment.memo().is_none());
+                if donation > 0 {
+                    assert!(payments[&0].memo().is_some());
+                }
+                assert_eq!(
+                    payments
+                        .values()
+                        .map(|p| u64::from(p.amount().unwrap()))
+                        .sum::<u64>()
+                        + fee,
+                    spends * 100_000
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pq_dust_is_checked_after_repricing_every_batch() {
+        let params = zcash_protocol::consensus::MAIN_NETWORK;
+        let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let mut values = [1_001; 299];
+        values[..2].fill(2_900);
+        // A single output receives 2,097 zats, but two independent outputs
+        // would receive only 49 and 48 after paying both batches' fees.
+        let original = pq_proposal(&values, height, pq_address(None), 301_000, 0);
+        validate_pq_payments(&params, &original).unwrap();
+        assert!(matches!(
+            bound_send_max(&params, original),
+            Err(ZeckError::BelowDustThreshold(_))
+        ));
     }
 
     #[test]

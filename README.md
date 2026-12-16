@@ -142,9 +142,18 @@ cannot authorize the sweep Argos is promising.
 **NU8 support is under qualification.** See the [test evidence and release
 blockers](docs/qualification/nu8-supported-recovery.md) before using this branch.
 
-Use a fresh lowercase Unified Address with an **Orchard receiver** and no
-expiry height or time. From NU8, transparent funds go to Ironwood through that
-receiver. A Sapling-only destination can still receive a Sapling-only spend.
+Use a fresh lowercase Unified Address without an expiry. After NU8 activation,
+Argos can send recovered funds to either of these destinations.
+
+- **Shielded** — Argos pays an Orchard receiver through Ironwood. It prefers
+  this receiver even when the address also contains a post-quantum receiver.
+  A Sapling-only destination can still receive a Sapling-only spend.
+- **Post-quantum transparent** — To receive a [ZIP 273](https://zips.z.cash/zip-0273)
+  payment, use a Unified Address with only a Bonsai PQ P2SH receiver.
+  The **amount and receiver are public**. Multiple payments to the same
+  receiver can be linked. Omit the memo, which transparent outputs cannot carry.
+  Check the destination and the net amount before confirming.
+
 Before NU8, direct sweeps of imported transparent funds need a Sapling receiver.
 For HD shielding, let the first transaction mine, then rescan and review the
 final send.

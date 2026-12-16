@@ -20,7 +20,7 @@ use sapling_crypto::{
 };
 use secrecy::Secret;
 use zcash_address::{
-    unified::{Address, Encoding, Receiver, Revision, Uitem},
+    unified::{Address, Encoding, PqP2shReceiver, PqScheme, Receiver, Revision, Uitem},
     ZcashAddress,
 };
 use zcash_client_backend::{
@@ -41,6 +41,7 @@ use zcash_protocol::{
     memo::MemoBytes,
     value::{BalanceError, Zatoshis},
 };
+use zcash_transparent::bundle::pq::{bonsai, Commitment};
 use zip32::Scope;
 
 const FUNDED_ZATOSHIS: u64 = 1_000_000;
@@ -118,15 +119,26 @@ fn funding_block(
 
 #[test]
 fn nu8_sweeps_a_scanned_sapling_note_to_a_sapling_receiver() {
-    check_imported_sweep(false);
+    check_imported_sweep(SweepDestination::Sapling);
 }
 
 #[test]
 fn nu8_sweeps_a_scanned_sapling_note_to_ironwood() {
-    check_imported_sweep(true);
+    check_imported_sweep(SweepDestination::Ironwood);
 }
 
-fn check_imported_sweep(to_ironwood: bool) {
+#[test]
+fn nu8_sweeps_a_scanned_sapling_note_to_a_pq_p2sh_only_address() {
+    check_imported_sweep(SweepDestination::PqP2sh);
+}
+
+enum SweepDestination {
+    Sapling,
+    Ironwood,
+    PqP2sh,
+}
+
+fn check_imported_sweep(target: SweepDestination) {
     let params = consensus_network(ZeckNetwork::Testnet);
     let activation = params.activation_height(NetworkUpgrade::Nu8).unwrap();
     let funding_height = activation - 1;
@@ -173,17 +185,36 @@ fn check_imported_sweep(to_ironwood: bool) {
         &orchard::keys::SpendingKey::from_bytes([7; 32]).unwrap(),
     );
     let orchard_recipient = fvk.address_at(0u32, orchard::keys::Scope::External);
-    let receiver = if to_ironwood {
-        Receiver::Orchard(orchard_recipient.to_raw_address_bytes())
-    } else {
-        Receiver::Sapling(recipient.to_bytes())
+    let body = bonsai::PublicKey::from_array([0x5a; bonsai::PUBLIC_KEY_BYTES]).single_key_body();
+    let commitment = Commitment::from_body(&body);
+    let pq_receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, *commitment.as_bytes());
+    // Every spend has two padded Sapling outputs. Ironwood adds two actions,
+    // and a 42-byte PQ transparent output costs two 34-byte ZIP 317 actions.
+    let (revision, receiver, expected_version, expected_fee) = match target {
+        SweepDestination::Sapling => (
+            Revision::R0,
+            Receiver::Sapling(recipient.to_bytes()),
+            TxVersion::V6,
+            2_000,
+        ),
+        SweepDestination::Ironwood => (
+            Revision::R0,
+            Receiver::Orchard(orchard_recipient.to_raw_address_bytes()),
+            TxVersion::V6,
+            4_000,
+        ),
+        SweepDestination::PqP2sh => (
+            Revision::R2,
+            Receiver::PqP2sh(pq_receiver),
+            TxVersion::V7,
+            4_000,
+        ),
     };
-    let ua = Address::try_from_items(Revision::R0, vec![Uitem::Data(receiver)])
+    let ua = Address::try_from_items(revision, vec![Uitem::Data(receiver)])
         .unwrap()
         .encode(&params.network_type());
     let destination = ZcashAddress::try_from_encoded(&ua).unwrap();
-    // Two padded Sapling outputs, plus two Ironwood actions when crossing pools.
-    let expected_fee = Zatoshis::const_from_u64(if to_ironwood { 4_000 } else { 2_000 });
+    let expected_fee = Zatoshis::const_from_u64(expected_fee);
     let tx = build_imported_sapling_sweep(
         &mut db,
         &params,
@@ -202,8 +233,7 @@ fn check_imported_sweep(to_ironwood: bool) {
     assert_eq!(parsed.txid(), tx.txid());
     assert_eq!(parsed.consensus_branch_id(), BranchId::Nu8);
     assert_eq!(parsed.expiry_height(), activation + 120);
-    assert_eq!(parsed.version(), TxVersion::V6);
-    assert!(parsed.transparent_bundle().is_none());
+    assert_eq!(parsed.version(), expected_version);
     assert_eq!(
         parsed.fee_paid::<BalanceError, _>(|_| Ok(None)).unwrap(),
         Some(expected_fee)
@@ -212,7 +242,26 @@ fn check_imported_sweep(to_ironwood: bool) {
     let sapling = parsed.sapling_bundle().unwrap();
     assert_eq!(sapling.shielded_spends().len(), 1);
     assert_eq!(sapling.shielded_spends()[0].nullifier(), spent_note);
-    if to_ironwood {
+    if matches!(target, SweepDestination::PqP2sh) {
+        let transparent = parsed
+            .transparent_bundle()
+            .expect("PQ transparent recipient");
+        assert_eq!(transparent.input_count(), 0);
+        assert!(transparent.vout().is_empty());
+        let [output] = transparent.pq_outputs() else {
+            panic!("expected exactly one PQ transparent output");
+        };
+        assert_eq!(output.scheme().to_byte(), pq_receiver.scheme().to_u8());
+        assert_eq!(output.commitment().as_bytes(), pq_receiver.commitment());
+        assert_eq!(
+            output.value().into_u64(),
+            FUNDED_ZATOSHIS - expected_fee.into_u64()
+        );
+        assert_eq!(parsed.fee_amount(), Some(expected_fee));
+        return;
+    }
+    assert!(parsed.transparent_bundle().is_none());
+    if matches!(target, SweepDestination::Ironwood) {
         let ironwood = parsed.ironwood_bundle().expect("Ironwood recipient");
         let notes =
             ironwood.decrypt_outputs_with_keys(&[fvk.to_ivk(orchard::keys::Scope::External)]);

@@ -45,7 +45,16 @@ pub struct AddressInfo {
     pub has_orchard: bool,
     pub has_sapling: bool,
     pub has_transparent: bool,
+    #[serde(default)]
+    pub has_pq_p2sh: bool,
     pub destination_ok: bool,
+}
+
+impl AddressInfo {
+    /// ZIP 273 gives the Orchard receiver priority over PQ P2SH.
+    pub fn selects_pq_p2sh(&self) -> bool {
+        self.has_pq_p2sh && !self.has_orchard && !self.has_sapling
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -510,6 +519,9 @@ pub struct SkippedSweepAccount {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SweepProposal {
+    /// The external destination, even if this review only authorizes internal shielding.
+    #[serde(default)]
+    pub destination_is_pq_p2sh: bool,
     pub transactions: Vec<ProposedTx>,
     /// Set when this route can never send a donation, saying why — so a
     /// zero donation is not explained as a fee threshold it has nothing to

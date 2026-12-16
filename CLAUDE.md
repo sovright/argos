@@ -185,7 +185,9 @@ against the golden fixtures.
 Use the full librustzcash revision in Cargo.toml for the wallet stack and run
 `python3 scripts/check-nu8-sdk.py` after dependency changes. Use the SDK's network
 schedule and next inclusion height for fees, branch selection and ZIP 219.
-Standalone transparent sweeps need an Orchard receiver for Ironwood from NU8.
+From NU8, direct transparent sweeps prefer an Orchard receiver for Ironwood.
+A PQ-only Unified Address uses a V7 transparent output without a memo.
+Preserve the public-payment warning, recipient binding and per-batch dust checks.
 Check the final receiver before offering a fee-paying HD shielding stage.
 See `docs/qualification/nu8-supported-recovery.md` for tests and release gates.
 

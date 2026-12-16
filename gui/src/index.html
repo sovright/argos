@@ -175,7 +175,7 @@
             <div class="guide-section">
               <h3>Step 5 — Sweep</h3>
               <p>Review the proposed transactions before anything is broadcast. The table shows each account, destination, gross amount, fee, and net received. Imported Sapling accounts and transparent UTXOs may produce separate transactions.</p>
-              <p>Direct sweeps of imported transparent funds go to Sapling before NU8 and to Ironwood through an Orchard receiver from NU8 onward. NU8 closes Sapling to new deposits. You can still recover funds held in Sapling.</p>
+              <p>To a shielded destination, imported transparent funds go to Sapling before NU8 and to Ironwood through an Orchard receiver from NU8 onward. NU8 closes Sapling to new deposits. You can still recover funds held in Sapling.</p>
               <p>Check the <em>irreversible</em> acknowledgement box, then click <em>Sweep Funds</em>. Transactions are broadcast to the Zcash network — this cannot be undone.</p>
             </div>
 
@@ -220,7 +220,7 @@
               <h3>Frequently asked questions</h3>
               <ul>
                 <li><strong>Are my recovery secrets transmitted?</strong> No. Seeds, wallet passphrases, and spending keys stay local. Scans download compact blocks from lightwalletd.</li>
-                <li><strong>Can I use a transparent or Sapling address as my destination?</strong> Ordinary recovery requires a Unified Address with an Orchard or Sapling receiver.</li>
+                <li><strong>Which addresses can receive recovered funds?</strong> Use a Unified Address with an Orchard, Sapling, or supported post-quantum transparent receiver. A post-quantum transparent output reveals the destination and amount on-chain and cannot carry a memo.</li>
                 <li><strong>What if I had more than one ZecWallet Lite account?</strong> Argos scans up to 500 accounts automatically. If you enabled the gap-limit scan mode, it stops after 20 consecutive empty accounts by default — enough for almost all wallets.</li>
                 <li><strong>What happens to my data after Argos finishes?</strong> The workspace stays in the chosen data directory. Keep the original wallet and recovery state until every recovery transaction is confirmed mined. Private directories and files use <code>0700</code>/<code>0600</code> on Unix and a protected owner+LocalSystem Windows DACL.</li>
                 <li><strong>Can I run Argos offline?</strong> Source validation and key derivation are offline, but scanning requires a network connection: lightwalletd for recovery.</li>
@@ -501,10 +501,10 @@
             <label class="field span-two">
               <span>Destination address — where to send your recovered ZEC</span>
               <input id="destination-input" type="text" placeholder="u1..." />
-              <small>Use a lowercase Unified Address without an expiry. From NU8, transparent funds require an Orchard receiver for Ironwood.</small>
+              <small>Use a lowercase Unified Address without an expiry. Shielded sweeps of transparent funds need an Orchard receiver from NU8 onward. Outputs to a post-quantum transparent receiver reveal the destination and amount on-chain and cannot carry a memo.</small>
             </label>
             <label class="field span-two">
-              <span>Recovery memo (optional)</span>
+              <span>Recovery memo (optional, shielded destinations only)</span>
               <input id="sweep-memo" type="text" placeholder="ZEC recovery" />
               <small>A short note attached to the recovery transaction. Visible only to the sender and recipient. <span id="memo-byte-count"></span></small>
             </label>
@@ -820,7 +820,7 @@
           <input id="resume-destination-input" type="text" autocomplete="off" spellcheck="false" />
         </label>
         <label class="field">
-          <span>Memo (optional)</span>
+          <span>Memo (optional, shielded destinations only)</span>
           <input id="resume-memo-input" type="text" autocomplete="off" />
         </label>
         <label class="field">

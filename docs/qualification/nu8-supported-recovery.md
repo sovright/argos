@@ -14,22 +14,35 @@ still requires dependency review, a SQLite fix and mined recovery evidence.
 The [NU8 schedule and eligible transaction versions](https://zips.z.cash/zip-0280)
 come from the SDK's production parameters. The server's branch describes the
 tip. Review and submission use the next block. V5 and V6 remain valid under
-the new branch. Recovery uses the SDK's default V6 and can parse V7. Crossing
+the new branch. Recovery uses V6 by default and V7 for PQ payments. Crossing
 activation invalidates prior signatures even when version, fee and inputs
 are unchanged. A retry preserves signed bytes and refuses an obsolete branch.
 
 - [ZIP 219](https://zips.z.cash/zip-0219) closes Sapling to new value.
-  Direct transparent recovery pays through a Sapling receiver before activation
-  and an Orchard receiver into Ironwood from activation. HD recovery checks the
-  final destination before offering a paid shielding step. A subsequent send
-  requires another review after mining and rescanning.
+  For shielded destinations, direct transparent recovery pays through a Sapling
+  receiver before activation and an Orchard receiver into Ironwood after it.
+  HD recovery checks the final destination before offering a paid shielding
+  step. A subsequent send requires another review after mining and rescanning.
+- [ZIP 273](https://zips.z.cash/zip-0273) allows a Revision 2 Unified Address
+  with only a PQ P2SH receiver. Argos sends a format 0 Bonsai output from NU8.
+  A paired Orchard receiver takes priority. A damaged Orchard receiver stops
+  recovery. A PQ payment exposes the amount and receiver permanently. Reusing
+  the receiver links payments across accounts or batches. The payment carries
+  no memo. Argos checks the scheme, commitment, amount and V7 fee, including
+  when a separate donation is paid to a shielded receiver.
+- The 42-byte PQ output adds two transparent output actions. Every payment
+  must meet the 57-zatoshi relay minimum after fees. That minimum does not
+  guarantee an economical future spend. Before offering internal shielding
+  Argos checks that a subsequent PQ withdrawal could cover at least its
+  minimum fee and a relayable output. Final selection requires a fresh review.
 - Sapling-only spends may still pay Sapling. At NU8, Argos separates Sapling
   spends from other input pools even for full withdrawals because the builder
   pads the Sapling bundle with outputs. A batch that cannot pay its own fee
   stops proposal construction. Argos retains the existing ZIP 218 limits.
 - [ZIP 317](https://zips.z.cash/zip-0317) pricing uses the actual target height,
   padded bundles and version-specific input sizes. A 16-input direct V6 sweep
-  costs 18,000 zatoshis just before NU8 and 17,000 at activation.
+  costs 18,000 zatoshis just before NU8 and 17,000 at activation. The same
+  inputs sent directly to a PQ receiver at NU8 cost 16,000 zatoshis in V7.
 - Use a lowercase [Unified Address](https://zips.z.cash/zip-0316) without
   expiry metadata. Direct receiver extraction and the durable retry journal
   cannot preserve every recipient expiry constraint, so recovery refuses
@@ -45,8 +58,8 @@ are unchanged. A retry preserves signed bytes and refuses an obsolete branch.
 ## Evidence and reproduction
 
 The local macOS run with Rust 1.91.1 passed the default build, formatting and
-strict Clippy. The all-feature workspace suite passed 1,142 tests with 41
-ignored. The live scan below ran separately. All 192 GUI interaction tests
+strict Clippy. The all-feature workspace suite passed 1,157 tests with 41
+ignored. The live scan below ran separately. All 196 GUI interaction tests
 passed. Chromium and WebKit each passed 26 layout checks.
 
 Use Rust 1.91 with the checked-in lockfile. The default test suite is offline.
@@ -67,9 +80,9 @@ cargo deny check advisories bans licenses sources
 | Check | What it exercises |
 | --- | --- |
 | `nu8_readiness` | Branch boundaries on both networks, signed synthetic V5/V6/V7 wire and PCZT round trips, contextual V7 checks and three mined Testnet coinbases |
-| `nu8_imported_sweep` | A synthetic encrypted Sapling note from the last NU7 block, SQLite scanning, standalone-key proving and signing through PCZT at NU8, spend nullifier, fee and recipient decryption for both Sapling and Ironwood destinations |
-| `service::nu8_tests` | A synthetic funded transparent HD account scanned into SQLite. A Sapling-only destination fails before the shielding stage. An Orchard receiver permits an Ironwood shielding proposal for the exact outpoint. |
-| `transparent_recovery` | A signed 16-input synthetic direct sweep with 1,600,000 zatoshis in and a single 1,583,000-zatoshi decrypted Ironwood note |
+| `nu8_imported_sweep` | A synthetic encrypted Sapling note from the last NU7 block, SQLite scanning, standalone-key proving and signing through PCZT at NU8, spend nullifier, fee and recipient decryption for Sapling and Ironwood, plus a V7 PQ-only payment with the exact scheme, commitment and value |
+| `service::nu8_tests` | SQLite scan and shielding preflight, fee and dust boundaries, signed HD send from a synthetic Sapling note to a PQ receiver, rejection of a substituted payment and pricing of a separate shielded donation |
+| `transparent_recovery` | Signed 16-input synthetic sweeps of 1,600,000 zatoshis into a decrypted 1,583,000-zatoshi Ironwood note or a 1,584,000-zatoshi V7 PQ output |
 | `nu7_limits`, `service`, `nu7` and `reconciliation` | Pool separation, fee conservation, review identity, activation and reorg checks, refusal to resubmit stale signatures without rewriting the journal |
 | `nu7_readiness` and scan tests | Retained pre-NU7 SQLite fixture migration, account imports and resumption, Ironwood-only activity and balance display |
 
@@ -117,6 +130,7 @@ RUSTFLAGS='' CARGO_INCREMENTAL=0 cargo test --locked -p argos-core --lib \
 3. Run a funded rehearsal on a separate NU8-aware private node and proxy with
    isolated state and synthetic keys. Verify HD shielding and follow-up,
    mixed shielded batches, standalone transparent sweeps and imported Sapling
-   PCZT. Record mined txids, fees, received amounts and recovery from an
-   interrupted batch across activation. The existing NU7 Docker profiles
+   PCZT. Include PQ-only and mixed Orchard/PQ destinations. Record mined
+   txids, fees, received amounts and recovery from an interrupted batch
+   across activation. The existing NU7 Docker profiles
    pin earlier binaries. The NU7 waiver for 2.0.0 does not cover NU8.

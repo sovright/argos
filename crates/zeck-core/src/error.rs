@@ -16,7 +16,7 @@ pub enum ZeckError {
     #[error("destination address is for the wrong network: expected {expected}, got {actual}")]
     WrongNetwork { expected: String, actual: String },
 
-    #[error("destination must include an Orchard or Sapling receiver")]
+    #[error("destination must include an Orchard, Sapling or post-quantum transparent receiver supported at the target height")]
     UnsupportedDestination,
 
     #[error("invalid scan configuration: {0}")]
