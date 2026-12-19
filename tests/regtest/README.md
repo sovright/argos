@@ -1,5 +1,8 @@
 # Argos regtest harness
 
+For the isolated [funded NU8 rehearsal](#funded-nu8-rehearsal), use its
+dedicated Colima profile and controller.
+
 A Docker-based local Zcash regtest stack for the C2 integration tests defined
 in `crates/zeck-core/tests/regtest_integration.rs`. These tests exercise the
 fund-recovery flow against a real Zcash node — scan, sweep, broadcast, resume
@@ -291,6 +294,81 @@ account-0 receive indices 7 and 997, scans one shielded account with the default
 transparent range, and checks that the mined sweep consumes both addresses'
 UTXOs. The explicit range must survive resume before sweeping.
 
+
+## Funded NU8 rehearsal
+
+Use a fresh `argos-nu8` Colima profile on Apple Silicon. All keys and funds
+are public test fixtures. Run the following blocks from the repository root
+in a dedicated Bash shell with Rust 1.91, `protoc`, Colima, Rosetta, the
+Docker CLI, OpenSSH, `curl`, `jq` and `grpcurl`. Keep the host and VM clocks
+in sync and the machine awake during mining.
+
+The controller pins Zebra 8.0.1 (arm64) and lightwalletd v0.7.0 (amd64)
+by digest. It copies the node config into the VM, creates fresh volumes on
+an internal Docker bridge and uses the VM's SSH control socket to forward
+only `127.0.0.1:18272` (RPC) and `127.0.0.1:9097` (gRPC). Leave both ports
+free. The VM shares no host directories and keeps the default context intact.
+
+```bash
+set -e
+test ! -e "$HOME/.colima/argos-nu8"
+colima start argos-nu8 --activate=false --ssh-config=false --template=false \
+  --mount none --vm-type vz --vz-rosetta --cpus 6 --memory 8 --disk 24 --runtime docker
+tests/regtest/nu8.sh images
+tests/regtest/nu8.sh start
+tests/regtest/nu8.sh status
+```
+
+Wait for startup to finish. Confirm both tips are at **0** and both PQ
+capabilities are true. `start` checks Regtest genesis, NU6.3 at 1, NU7 at 2
+and NU8 at 32,500. Fund the treasury once at genesis while the subsidy is
+high. Use the public BIP-39 test vector below exactly as written.
+
+```bash
+export RUSTFLAGS='' CARGO_INCREMENTAL=0
+cargo +1.91 build --locked -p argos-core --features argos-network \
+  --bin argos-regtest-funder --target-dir target
+ARGOS_REGTEST_FUND_SEED='legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title' \
+  target/debug/argos-regtest-funder --zebra-rpc-url http://127.0.0.1:18272 \
+    --blocks 200 --maturity-blocks 100
+tests/regtest/nu8.sh prepare
+tests/regtest/nu8.sh status
+```
+
+Wait for both tips to reach **32,490**. Status reads the two services
+sequentially, so heights can differ while mining or indexing. Run each
+scenario in a separate process in this order. The first funds seven
+recipients and advances to 32,494. The interruption test mines through
+activation itself. Concurrent miners or `before`, `at` and `after` commands
+would consume these heights.
+
+```bash
+run_argos_nu8_case() {
+  cargo +1.91 test --locked -p argos-core --features argos-network \
+    --test nu8_private "$1" -- --ignored --exact --nocapture --test-threads=1
+}
+run_argos_nu8_case funded::fund_recovery_cases
+run_argos_nu8_case funded::interrupted::interrupted_sweep_resumes_after_nu8
+run_argos_nu8_case private_node_parses_before_at_after_nu8
+run_argos_nu8_case private_proxy_matches_the_nu8_boundary_blocks
+run_argos_nu8_case funded::standalone::standalone_to_pq
+run_argos_nu8_case funded::imported::imported_sapling_pczt
+run_argos_nu8_case funded::mixed::mixed_batches
+run_argos_nu8_case funded::hd::hd_shielding_and_withdrawal
+```
+
+Check for one passing test per invocation and retain the output. After a
+timeout, let any in-flight mining finish and check `tests/regtest/nu8.sh status`
+before resuming. See `tests/regtest/nu8.sh help` for gossip queue recovery.
+The funded scenarios consume their inputs. A full replay needs fresh state.
+
+To preserve the containers and volumes, stop the services and dedicated VM
+once all writers have finished.
+
+```bash
+docker --context colima-argos-nu8 stop --timeout 60 argos-lightwalletd-nu8 argos-zebrad-nu8
+colima stop argos-nu8
+```
 
 ## Dedicated NU7 qualification
 

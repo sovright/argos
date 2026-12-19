@@ -9,6 +9,9 @@ glib = { path = "vendor/glib" }
 # The legacy Tauri selector generator requires PHF 0.8. Its source is
 # unchanged; use patched Rand 0.8 instead of the unsupported Rand 0.7 line.
 phf_generator = { path = "vendor/phf_generator" }
+# Preserve the wallet SDK's rusqlite 0.37 API while bundling patched SQLite.
+# See vendor/rusqlite/README.argos.md for provenance and removal criteria.
+rusqlite = { path = "vendor/rusqlite" }
 
 [workspace.package]
 edition = "2021"
@@ -69,9 +72,9 @@ url = "2.5.8"
 keepawake = "0.6"
 sha2 = "0.10"
 uuid = { version = "1.18.1", features = ["serde", "v4"] }
-# The published backend, SQLite and PCZT crates still target NU7. Keep all
-# librustzcash crates (including pczt above) on the same NU8 revision until
-# the coordinated wallet release to avoid mixing consensus types.
+# Keep the wallet stack and PCZT on the same qualified NU8 revision.
+# Before moving to published releases, retest oversized recovery batches.
+# See docs/qualification/nu8-supported-recovery.md.
 zcash_address = { git = "https://github.com/zcash/librustzcash", rev = "9c5ac830752a2b02c6a89826fd572bd54c37d9ba" }
 zcash_client_backend = { git = "https://github.com/zcash/librustzcash", rev = "9c5ac830752a2b02c6a89826fd572bd54c37d9ba", default-features = false, features = ["lightwalletd-tonic-transport", "lightwalletd-tonic-tls-webpki-roots", "orchard", "pczt", "sync", "transparent-inputs", "transparent-key-import"] }
 zcash_client_sqlite = { git = "https://github.com/zcash/librustzcash", rev = "9c5ac830752a2b02c6a89826fd572bd54c37d9ba", default-features = false, features = ["orchard", "serde", "transparent-inputs", "transparent-key-import"] }

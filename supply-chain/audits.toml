@@ -1,6 +1,13 @@
 
 # cargo-vet audits file
 
+[[audits.blake2]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+version = "0.10.6"
+importable = false
+notes = "Reviewed the RustCrypto implementation, digest and MAC interfaces, block handling, SIMD configuration and packaging. Checked BLAKE2b/s output against independent digest vectors. Scope is the locked build."
+
 [[audits.chacha20]]
 who = "Zaki Manian <zaki@iqlusion.io>"
 criteria = "safe-to-deploy"
@@ -15,6 +22,13 @@ Rest of the diff: rng.rs corrects a doc typo and replaces a hardcoded 16 with BL
 The NEON backend is rewritten from 4-block to 8-block outer batches, following OpenSSL's ChaCha20_512_neon. This is keystream-generating code and was not accepted on inspection alone: chacha20 0.10.2's own test suite, including the RFC true-value vectors and the RNG output vectors, was run and passes on aarch64-apple-darwin, where the NEON path is the one that executes.
 
 No changes to key or nonce handling, counter semantics, or the round function."""
+
+[[audits.cookie]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+delta = "0.18.1 -> 0.18.4"
+importable = false
+notes = "Checked the parser, jar and prefix changes. Decoding must not manufacture a trusted cookie-name prefix. Reviewed manifest, build and test changes."
 
 [[audits.ctor]]
 who = "OpenAI Codex (automated source review)"
@@ -48,6 +62,34 @@ notes = """
 Full published-source review of the 116-line proc-macro adapter, manifests and documentation. dtor and __dtor_from_ctor emit token streams invoking the respective crate's declarative dtor parser. Optional crate_path only selects caller-provided Rust syntax. No dependencies, build script, filesystem/network/process access, unsafe code, or environment reads. Archive checksum matches Cargo.lock. Both exports exercised successfully by native macOS smoke fixture; no blocker found.
 """
 
+[[audits.equihash]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+version = "0.3.1@git:9c5ac830752a2b02c6a89826fd572bd54c37d9ba"
+importable = false
+notes = "Exact pin accepted from a verified release baseline and source comparison for Argos. See docs/qualification/nu8-supported-recovery.md for scope. Compared with the published 0.3.1 source. Reviewed refactoring of verification code and workspace build metadata. The Argos build does not enable a miner."
+
+[[audits.f4jumble]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+delta = "0.1.2 -> 0.1.2@git:9c5ac830752a2b02c6a89826fd572bd54c37d9ba"
+importable = false
+notes = "Compared with published 0.1.2. Checked the documentation and test import differences and the inherited build metadata. Verified eight forward and inverse vectors and four boundary lengths."
+
+[[audits.form_urlencoded]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+delta = "1.2.2 -> 1.2.3"
+importable = false
+notes = "Compared with the Mozilla-reviewed baseline. The serializer bounds the starting offset by the current output length. Checked dependencies and tests."
+
+[[audits.libsqlite3-sys]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+delta = "0.35.0 -> 0.39.1"
+importable = false
+notes = "Reviewed the bundled build script, Rust FFI and binding changes. All 316 literal rusqlite 0.37 references checked retained their types. Matched sqlite3.c and headers to SQLite 3.54.1, checked the release SHA3-256, and exercised wallet migration, reopen and funded sweeps. The C review covered upstream provenance and integration. SQLCipher is unused."
+
 [[audits.muda]]
 who = "OpenAI Codex (automated source review)"
 criteria = "safe-to-deploy"
@@ -63,6 +105,20 @@ was source-reviewed, not executed. This is an automated delta review, not an
 independent human audit or a full audit of the accepted baseline/transitives.
 Details: docs/dependency-review-tauri-2026-10.md.
 """
+
+[[audits.pczt]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+delta = "0.10.0 -> 0.10.0@git:9c5ac830752a2b02c6a89826fd572bd54c37d9ba"
+importable = false
+notes = "Compared the published baseline, 0.11.0 and the exact pin. Reviewed role changes, V7 fields, signature and proof handling, extraction and manifest changes. Tested an imported Sapling spend through mined inclusion and recipient decryption."
+
+[[audits.pin-project-lite]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+delta = "0.2.17 -> 0.2.19"
+importable = false
+notes = "Reviewed generated pin projections, cfg handling of PinnedDrop, Drop conflict prevention, matching of the target type, and compile-test changes."
 
 [[audits.png]]
 who = "OpenAI Codex (automated source review)"
@@ -263,6 +319,13 @@ accepted baseline and transitive crates are outside this certification.
 Details: docs/dependency-review-tauri-2026-10.md.
 """
 
+[[audits.url]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+delta = "2.5.8 -> 2.5.9"
+importable = false
+notes = "Reviewed origin restrictions, file-host and base parsing, tab and newline handling, path shortening and segment mutation, with changed manifests and tests."
+
 [[audits.webpki-roots]]
 who = "OpenAI Codex (automated source review)"
 criteria = "safe-to-deploy"
@@ -282,6 +345,97 @@ who = "OpenAI Codex (automated source review)"
 criteria = "safe-to-deploy"
 delta = "0.54.4 -> 0.55.1"
 notes = "Reviewed all changed published Rust/Kotlin/ProGuard files, public API removals, manifests and metadata; inventoried bundled lockfile changes. Traced per-webview Android IPC/navigation/custom-protocol routing and callback cleanup, recreation handling and protocol timeout changes; inspected Windows popup handling moved to its main-thread dispatcher with COM deferral completion and removal of UnsafeSend. Apple changes adjust callback bounds and iOS autoresizing. Build script is unchanged; inspected Kotlin generation of the new Rust.kt template. No new external endpoint, secret collection or command execution. Android post-destroy queued-message panic risk is noted in the report. Source review only; no native platform execution; dependency audits separate."
+
+[[audits.zcash_address]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+version = "0.15.0@git:9c5ac830752a2b02c6a89826fd572bd54c37d9ba"
+importable = false
+notes = "Exact pin accepted from a verified release baseline and source comparison for Argos. See docs/qualification/nu8-supported-recovery.md for scope. Compared with 0.15.1. All 13 Rust files and regression data match. Checked the Git workspace version, path dependencies, features and packaging metadata."
+
+[[audits.zcash_client_backend]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+version = "0.25.0@git:9c5ac830752a2b02c6a89826fd572bd54c37d9ba"
+importable = false
+notes = "Exact pin accepted from a verified release baseline and source comparison for Argos. See docs/qualification/nu8-supported-recovery.md for scope. Compared the exact pin against 0.26.0. Reviewed selection, transparent replies, confirmations, proposal construction and transaction handling. The pinned code lacks later bounds and response checks. Argos enforces its own batch limits and does not recover PQ inputs. Tested mixed batches, shielding and interrupted recovery with the private proxy."
+
+[[audits.zcash_client_sqlite]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+version = "0.23.0@git:9c5ac830752a2b02c6a89826fd572bd54c37d9ba"
+importable = false
+notes = "Exact pin accepted from a verified release baseline and source comparison for Argos. See docs/qualification/nu8-supported-recovery.md for scope. Compared with 0.24.0, including wallet queries, migrations, confirmation and maturity handling. Scope is supported Argos inputs, excluding PQ input recovery. Tested the legacy database, reopening and mined sweeps with the separately checked SQLite binding."
+
+[[audits.zcash_encoding]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+version = "0.6.0@git:9c5ac830752a2b02c6a89826fd572bd54c37d9ba"
+importable = false
+notes = "Exact pin accepted from a verified release baseline and source comparison for Argos. See docs/qualification/nu8-supported-recovery.md for scope. Compared against 0.6.0. Reviewed documentation and manifest differences, including inherited workspace dependencies. No new serialization behavior found."
+
+[[audits.zcash_keys]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+version = "0.18.0@git:9c5ac830752a2b02c6a89826fd572bd54c37d9ba"
+importable = false
+notes = "Exact pin accepted from a verified release baseline and source comparison for Argos. See docs/qualification/nu8-supported-recovery.md for scope. Compared with 0.18.1. Reviewed import cleanup and workspace metadata. Checked that this delta introduces no new key export or persistence path."
+
+[[audits.zcash_pool_migration]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+delta = "0.2.0 -> 0.2.0@git:9c5ac830752a2b02c6a89826fd572bd54c37d9ba"
+importable = false
+notes = "Compared the published baseline through 0.3.0 and the pin. Reviewed the migration and dependency changes. The pinned Rust source matches 0.3.0."
+
+[[audits.zcash_primitives]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+version = "0.32.0@git:9c5ac830752a2b02c6a89826fd572bd54c37d9ba"
+importable = false
+notes = "Exact pin accepted from a verified release baseline and source comparison for Argos. See docs/qualification/nu8-supported-recovery.md for scope. Compared against 0.32.1. Inspected feature, documentation and test differences. Verified transaction parsing and round trips against mined fixtures and private blocks on both sides of NU8."
+
+[[audits.zcash_proofs]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+version = "0.32.0@git:9c5ac830752a2b02c6a89826fd572bd54c37d9ba"
+importable = false
+notes = "Exact pin accepted from a verified release baseline and source comparison for Argos. See docs/qualification/nu8-supported-recovery.md for scope. Rust sources match published 0.32.0. Reviewed workspace dependency and feature changes. The bundled prover was exercised by the private Sapling sweeps."
+
+[[audits.zcash_protocol]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+version = "0.12.0@git:9c5ac830752a2b02c6a89826fd572bd54c37d9ba"
+importable = false
+notes = "Exact pin accepted from a verified release baseline and source comparison for Argos. See docs/qualification/nu8-supported-recovery.md for scope. Compared against 0.12.1. Reviewed upgrade parameters and omission of newer ZIP 218 helpers. Argos applies its own limits. Checked the production schedules and private NU7 to NU8 boundary."
+
+[[audits.zcash_script]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+delta = "0.6.0 -> 0.7.1"
+importable = false
+notes = "Reviewed the interpreter, script pushes, PQ body and descriptor parsing, dependencies and associated fixtures. Verified the mined standalone transfer to a PQ-only recipient."
+
+[[audits.zcash_transparent]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+version = "0.13.0@git:9c5ac830752a2b02c6a89826fd572bd54c37d9ba"
+importable = false
+notes = "Exact pin accepted from a verified release baseline and source comparison for Argos. See docs/qualification/nu8-supported-recovery.md for scope. Rust sources match published 0.13.1. Reviewed the inherited dependency and packaging delta. Exercised a legacy transparent input paying a PQ-only output."
+
+[[audits.zip321]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+version = "0.11.0@git:9c5ac830752a2b02c6a89826fd572bd54c37d9ba"
+importable = false
+notes = "Exact pin accepted from a verified release baseline and source comparison for Argos. See docs/qualification/nu8-supported-recovery.md for scope. Rust sources match published 0.11.0. Checked the inherited workspace dependencies and manifest. Exercised a multi-recipient request and wallet transfer proposals."
+
+[[audits.zpq-blake2-160]]
+who = "OpenAI Codex (automated source review)"
+criteria = "safe-to-deploy"
+version = "0.4.0"
+importable = false
+notes = "Reviewed the locked Bonsai implementation, canonical encodings, verification, feature gates and dependencies. Five upstream verifier tests passed, including ten fixture signatures. Argos uses output and receiver handling. The rehearsal checked a PQ-only output and did not spend a PQ input."
 
 [[trusted.bellman]]
 criteria = "safe-to-deploy"
