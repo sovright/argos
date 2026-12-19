@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) async fn broadcast_transactions(
+pub(super) async fn broadcast_transactions<N>(
     ctx: &mut SweepStepCtx<'_>,
     wallet_db: &mut WalletDb<
         rusqlite::Connection,
@@ -13,10 +13,16 @@ pub(super) async fn broadcast_transactions(
     account_index: u32,
     txids: Vec<TxId>,
     label: &str,
-    reviewed_batch_fee_zatoshis: u64,
+    proposal: &zcash_client_backend::proposal::Proposal<StandardFeeRule, N>,
 ) -> ZeckResult<()> {
     use rusqlite::OptionalExtension;
 
+    if txids.len() != proposal.steps().len() {
+        return Err(ZeckError::TransactionBuild(
+            "signed batch size changed after review".to_owned(),
+        ));
+    }
+    let reviewed_batch_fee_zatoshis = proposal_fee_zatoshis(proposal)?;
     let log = &mut *ctx.broadcast_log;
 
     // An earlier leg of this execution that was accepted (Pending) does not
@@ -38,7 +44,7 @@ pub(super) async fn broadcast_transactions(
         + 1;
     let params = consensus_network(ctx.network);
     let mut prepared = Vec::with_capacity(txids.len());
-    for txid in txids {
+    for (txid, step) in txids.into_iter().zip(proposal.steps()) {
         let tx = wallet_db
             .get_transaction(txid)
             .map_err(|err| ZeckError::Wallet(format!("loading {label} transaction {txid}: {err}")))?
@@ -49,6 +55,7 @@ pub(super) async fn broadcast_transactions(
             })?;
 
         crate::nu7_limits::validate_transaction(&params, target_height, &tx)?;
+        crate::nu7_limits::verify_wallet_payment(&params, step, &tx)?;
         let mut tx_bytes = Vec::new();
         tx.write(&mut tx_bytes).map_err(|err| {
             ZeckError::TransactionBuild(format!("serializing transaction {txid}: {err}"))

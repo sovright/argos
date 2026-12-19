@@ -586,11 +586,11 @@ fn reviewed_wallet_scan_keys(
     Ok((keys, warnings))
 }
 
-/// Refuse, before the scan, a destination a seedless sweep cannot pay.
+/// Check pre-scan that a seedless direct sweep has a candidate receiver.
 ///
 /// With a mnemonic, transparent keys may overlap HD receivers discovered
-/// during the scan. The core sweep checks the resulting direct leg after
-/// that discovery; preflight only decides seedless sources exactly.
+/// during the scan. Proposal construction checks which pool a funded direct
+/// leg can pay at the target height, using the live chain and consensus rules.
 fn refuse_unreachable_sweep_destination(
     keys: &argos_core::argos_wallet_import::ImportedKeys,
     destination: &str,
@@ -1853,7 +1853,7 @@ mod tests {
         )));
         let (reviews, id) = reviewed_resume_file(&path);
         for (destination, memo, expected) in [
-            (ORCHARD_ONLY_UA, None, "Sapling"),
+            (TRANSPARENT_DESTINATION, None, "Unified Address"),
             (ORCHARD_SAPLING_UA, Some("exchange deposit"), "memo"),
         ] {
             let input = serde_json::from_value::<super::ResumeSessionInput>(serde_json::json!({
@@ -2006,6 +2006,7 @@ mod tests {
             input.workspace_path = workspace.to_string_lossy().into_owned();
             input.wallet_review_id = Some(review_id.clone());
             input.lightwalletd_url = endpoint.clone();
+            input.destination = ORCHARD_ONLY_UA.into();
             input
         };
         let error = super::resume_session(app.handle().clone(), app.state(), input())
@@ -2056,7 +2057,7 @@ mod tests {
             if bad_memo {
                 rejected.sweep_memo = Some("exchange deposit".into());
             } else {
-                rejected.destination = ORCHARD_ONLY_UA.into();
+                rejected.destination = TRANSPARENT_DESTINATION.into();
             }
             assert!(
                 super::resume_session(app.handle().clone(), app.state(), rejected)
@@ -2930,6 +2931,7 @@ mod tests {
         "u1u4zdvtcrjt4cnffw3shrx440754g0mhr4a7fenck686tfr6rdqy9wu5v39ydpgm4ut37qnlh9kpw9fsp8wcwyu2y2r5stjhj0qwfnmrq";
     const ORCHARD_SAPLING_UA: &str =
         "u1nvgt6yr35mhc9wdf4wckvl38476vqy96dx3cwkfdwy4jet9300l5v8l2yg27ql7w9qwm0lf8kncnj9nus4mgete06j3cu3mhrqvstg6swvdya6xgzwhh6a9xxdhxkavvvmztqeuaurjtqfk3dzetuzgnu0zjvmdpe8ehvj53sy6yhzxj";
+    const TRANSPARENT_DESTINATION: &str = "t1UE73p3WKJRqjMTyFqRKXieX9FkWTNvZhm";
 
     fn transparent_keys() -> ImportedKeys {
         ImportedKeys {
@@ -2942,32 +2944,25 @@ mod tests {
         }
     }
 
-    /// The transparent leg of a seedless sweep needs a Sapling receiver. The
-    /// GUI used to find that out only after the scan, so it is refused here.
     #[test]
-    fn a_seedless_sweep_with_transparent_keys_refuses_an_orchard_only_destination() {
+    fn seedless_transparent_preflight_allows_candidate_shielded_receivers() {
+        let keys = transparent_keys();
+        for destination in [ORCHARD_ONLY_UA, ORCHARD_SAPLING_UA] {
+            refuse_unreachable_sweep_destination(&keys, destination, ZeckNetwork::Mainnet)
+                .expect("preflight accepts candidate receivers before it has a target height");
+        }
         let err = refuse_unreachable_sweep_destination(
-            &transparent_keys(),
-            ORCHARD_ONLY_UA,
+            &keys,
+            TRANSPARENT_DESTINATION,
             ZeckNetwork::Mainnet,
         )
-        .expect_err("transparent funds cannot reach an Orchard-only address");
-        assert!(
-            err.contains("Sapling") && !err.contains("not a Zcash address"),
-            "{err}"
-        );
-
-        refuse_unreachable_sweep_destination(
-            &transparent_keys(),
-            ORCHARD_SAPLING_UA,
-            ZeckNetwork::Mainnet,
-        )
-        .expect("a Sapling receiver is reachable");
+        .expect_err("a bare transparent address has no shielded receiver");
+        assert!(err.contains("Unified Address"), "{err}");
     }
 
     #[test]
     fn destinations_are_unconstrained_without_a_transparent_leg() {
-        // No transparent keys: only Sapling legs, which Orchard-only can take.
+        // No transparent keys: this preflight has no direct leg to check.
         refuse_unreachable_sweep_destination(
             &ImportedKeys::default(),
             ORCHARD_ONLY_UA,

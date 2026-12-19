@@ -22,7 +22,7 @@ pub struct GuidanceTransaction {
 #[serde(default)]
 pub struct CompletionGuidanceInput {
     pub transactions: Vec<GuidanceTransaction>,
-    /// Accounts that held a balance but were not swept.
+    /// Number of skipped balances. An account can have multiple balances.
     pub skipped_accounts: usize,
     pub follow_up_review_required: bool,
     /// Set when the sweep stopped part-way.
@@ -205,8 +205,7 @@ fn summary(input: &CompletionGuidanceInput, c: &Counts) -> String {
     }
     if c.total == 0 {
         return if input.skipped_accounts > 0 {
-            "No funds were swept — every account with a balance was skipped (reasons below)."
-                .to_owned()
+            "No funds were swept. Review the skipped balances below.".to_owned()
         } else {
             "No transaction was submitted. Review the details before trying again.".to_owned()
         };
@@ -293,8 +292,8 @@ fn summary(input: &CompletionGuidanceInput, c: &Counts) -> String {
             String::new()
         };
         return format!(
-            "{mined}{} skipped and not swept. Keep the source wallet and recovery workspace; review the remaining balance.",
-            plural(input.skipped_accounts, "account was", "accounts were")
+            "{mined}{} not swept. Keep the source wallet and recovery workspace. Review the skipped balances below.",
+            plural(input.skipped_accounts, "balance was", "balances were")
         );
     }
     if c.single_source > 0 {
@@ -344,7 +343,7 @@ fn next_steps(input: &CompletionGuidanceInput, c: &Counts) -> String {
 
 fn next_step_sentence(input: &CompletionGuidanceInput, c: &Counts) -> &'static str {
     if input.skipped_accounts > 0 && !input.follow_up_review_required && c.all_mined() {
-        return "Every listed transaction mined, but at least one account was not swept. Keep the source wallet and recovery workspace; review the skipped balance before a new proposal.";
+        return "Every listed transaction mined, but some funds were not swept. Keep the source wallet and recovery workspace. Review the skipped balances before a new proposal.";
     }
     if c.single_source > 0 && c.unknown == 0 && c.pending == 0 && c.not_submitted == 0 {
         return if input.follow_up_review_required {
@@ -607,7 +606,7 @@ mod tests {
         assert!(!guidance.recovery_complete);
         assert!(!copy(&guidance).contains("Recovery complete"));
         assert!(!copy(&guidance).contains("Sweep complete"));
-        assert!(guidance.summary.contains("not swept"));
+        assert!(guidance.summary.contains("1 balance was not swept"));
         assert!(guidance.next_steps.contains("not swept"));
     }
 

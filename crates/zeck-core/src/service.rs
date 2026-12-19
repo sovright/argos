@@ -29,7 +29,7 @@ use zcash_client_backend::{
 };
 // The crate re-export is deprecated in favor of the standalone `zip321` crate,
 // but that crate is not a direct dependency; the re-export resolves to the
-// identical `zip321` 0.7.0 already in the dependency tree. If the re-export is
+// same `zip321` already in the dependency tree. If the re-export is
 // removed upstream, or if zip321 is needed in more than this one site, add
 // `zip321` as a direct dependency — currently reused transitively to avoid
 // growing the dependency tree.
@@ -37,9 +37,10 @@ use zcash_client_backend::{
 use zcash_client_backend::zip321;
 use zcash_client_sqlite::{util::SystemClock, AccountUuid, ReceivedNoteId, WalletDb};
 use zcash_keys::keys::UnifiedSpendingKey;
-#[cfg(test)]
-use zcash_primitives::transaction::fees::zip317::MINIMUM_FEE;
-use zcash_primitives::transaction::{fees::zip317::MARGINAL_FEE, TxId};
+use zcash_primitives::transaction::{
+    fees::zip317::{marginal_fee, minimum_fee},
+    TxId,
+};
 use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::{consensus::BlockHeight, memo::MemoBytes, value::Zatoshis, ShieldedPool};
 
@@ -92,42 +93,47 @@ const COMPLETED_SESSION_RETENTION: Duration = Duration::from_secs(30 * 60);
 /// A reviewed transaction plan is short lived because it retains the exact
 /// signing authority that was bound to the quote.
 const REVIEWED_SWEEP_RETENTION: Duration = Duration::from_secs(15 * 60);
-/// Maximum iterations for the donation-split fee-convergence loop. The extra
-/// donation output adds at most one ZIP-317 marginal action, so convergence is
-/// expected within 2 iterations; 4 leaves headroom.
+/// Bound fee convergence for a split with an optional shielded donation.
 const MAX_FEE_CONVERGENCE_ITERS: usize = 8;
 
-/// ZIP-317 conventional fee floor in zatoshis: `marginal_fee (5000) *
-/// grace_actions (2)`. A shielded send can never cost less than this, so it is
-/// a safe early dust refusal. Actual reviewed fees come from the built
-/// proposal, including every selected ZIP-317 action.
-pub(crate) const MIN_SHIELDED_SEND_FEE_ZATOSHIS: u64 = 10_000;
-
-/// Whether a balance is worth sweeping: it must *strictly exceed* the ZIP-317
-/// fee floor. At or below the floor, the shielding/sweep transaction's fee would
-/// consume the entire balance, so building it fails ("Insufficient funds:
-/// required 10000 zatoshis, but only 0 were available").
-///
-/// This predicate avoids asking the builder to spend value beneath the lower
-/// bound; the final quote still comes from the builder's selected action set.
-fn balance_covers_sweep_fee(zatoshis: u64) -> bool {
-    zatoshis > MIN_SHIELDED_SEND_FEE_ZATOSHIS
+/// The scan supplies an initial target for pricing. A direct leg is also
+/// checked against the freshly fetched UTXOs and next block before review.
+fn scan_target_height(progress: &ScanProgress) -> ZeckResult<u32> {
+    progress
+        .synced_to_height
+        .and_then(|h| u32::try_from(h).ok())
+        .filter(|&h| h > 0)
+        .and_then(|h| h.checked_add(1))
+        .ok_or_else(|| {
+            ZeckError::ScanNotReady(
+                "a completed scan with a usable chain height is required to price this sweep"
+                    .to_owned(),
+            )
+        })
 }
 
-/// Whether a proposal-build error reflects "insufficient funds" — the input
-/// selector found no spendable value that clears the ZIP-317 fee floor.
-///
-/// `balance_covers_sweep_fee` gates on an account's *summed* balance, but a
-/// proposal can still come up empty: the value may be many sub-threshold dust
-/// UTXOs the selector won't pick, or transparent funds at addresses outside the
-/// two shieldable receivers. Such an account is simply unsweepable, so the
-/// sweep must *skip* it (and continue with the other accounts) instead of
-/// aborting the whole multi-account sweep on a `?`. Matched on the error text
-/// because the underlying `zcash_client_backend` proposal error is a deep
-/// generic type with no stable typed variant to match here; a false match only
-/// downgrades a fatal abort to a skip (recorded), never the reverse.
-pub(crate) fn is_insufficient_funds_error(message: &str) -> bool {
-    message.to_ascii_lowercase().contains("insufficient funds")
+fn balance_covers_sweep_fee(
+    zatoshis: u64,
+    network: crate::models::ZeckNetwork,
+    target: u32,
+) -> bool {
+    zatoshis
+        > u64::from(minimum_fee(
+            &consensus_network(network),
+            BlockHeight::from_u32(target),
+        ))
+}
+
+/// Both the input selector and the change strategy can report a fee
+/// shortfall. Their display text differs and is not a stable API.
+pub(crate) fn is_insufficient_funds_error<D, T, S, F, C, N>(
+    err: &zcash_client_backend::data_api::error::Error<D, T, S, F, C, N>,
+) -> bool {
+    use zcash_client_backend::{data_api::error::Error, fees::ChangeError};
+    matches!(
+        err,
+        Error::InsufficientFunds { .. } | Error::Change(ChangeError::InsufficientFunds { .. })
+    )
 }
 
 /// The donation recipient used during sweep *execution* on a given network.
@@ -339,11 +345,19 @@ impl ExactSweepPlan {
                         utxos,
                         plan,
                         version,
-                        ..
+                        target_height,
                     } => (
                         CanonicalLegKind::DirectTransparent,
                         *account_index,
-                        canonical_direct_plan(utxos, plan, *version),
+                        canonical_direct_plan(
+                            utxos,
+                            plan,
+                            *version,
+                            zcash_protocol::consensus::BranchId::for_height(
+                                &consensus_network(self.network),
+                                BlockHeight::from_u32(*target_height),
+                            ),
+                        ),
                     ),
                 };
                 CanonicalLegInputs {
@@ -374,7 +388,7 @@ fn canonical_proposal<NoteRef: std::fmt::Debug>(
         .proposed_version()
         .unwrap_or_else(|| zcash_primitives::transaction::TxVersion::suggested_for_branch(branch));
     bytes.extend_from_slice(&version.header().to_le_bytes());
-    // NU6.3 and NU7 both use V6. Bind the consensus branch independently
+    // NU6.3, NU7 and NU8 all default to V6. Bind the consensus branch independently
     // of version, including when an explicit version was proposed.
     bytes.extend_from_slice(&u32::from(branch).to_le_bytes());
     // The public protobuf intentionally omits the wallet's local note ID and
@@ -386,10 +400,11 @@ fn canonical_proposal<NoteRef: std::fmt::Debug>(
             let mut identity = vec![0];
             identity.extend_from_slice(input.outpoint().hash());
             identity.extend_from_slice(&input.outpoint().n().to_le_bytes());
-            input
-                .txout()
-                .write(&mut identity)
-                .expect("serializing TxOut into Vec cannot fail");
+            zcash_primitives::transaction::components::transparent::write_txout(
+                &mut identity,
+                input.txout(),
+            )
+            .expect("serializing TxOut into Vec cannot fail");
             identity.extend_from_slice(&crate::transparent_recovery::transparent_address_identity(
                 input.recipient_address(),
             ));
@@ -468,6 +483,7 @@ fn canonical_direct_plan(
     utxos: &[crate::transparent_recovery::TransparentUtxo],
     plan: &crate::transparent_recovery::TransparentSweepPlan,
     version: u32,
+    branch: zcash_protocol::consensus::BranchId,
 ) -> Vec<u8> {
     let mut inputs = utxos
         .iter()
@@ -484,14 +500,15 @@ fn canonical_direct_plan(
     bytes.extend_from_slice(&plan.fee_zatoshis.to_le_bytes());
     bytes.extend_from_slice(&plan.output_zatoshis.to_le_bytes());
     bytes.extend_from_slice(&version.to_le_bytes());
+    // The receiver changes to Ironwood at NU8 even when the fee and version stay equal.
+    bytes.extend_from_slice(&u32::from(branch).to_le_bytes());
     bytes
 }
 
 fn canonical_transparent_input(utxo: &crate::transparent_recovery::TransparentUtxo) -> Vec<u8> {
     let mut bytes = utxo.outpoint.hash().to_vec();
     bytes.extend_from_slice(&utxo.outpoint.n().to_le_bytes());
-    utxo.txout
-        .write(&mut bytes)
+    zcash_primitives::transaction::components::transparent::write_txout(&mut bytes, &utxo.txout)
         .expect("serializing a TxOut into Vec cannot fail");
     bytes.extend_from_slice(&crate::transparent_recovery::transparent_address_identity(
         &utxo.address,
@@ -2085,8 +2102,13 @@ impl RecoveryService {
             session.runtime.network,
             &workspace,
         )?;
-        attach_direct_sweep_leg(&mut plan, &session.runtime, &standalone_transparent_indices)
-            .await?;
+        attach_direct_sweep_leg(
+            &mut plan,
+            &session.runtime,
+            &standalone_transparent_indices,
+            &progress,
+        )
+        .await?;
         enforce_max_fee(plan.quote.total_fee_zatoshis, request.max_fee_zatoshis)?;
         let mut intent = ReviewedSweepIntent::capture(request, &session, &progress);
         intent.bind_plan(&plan)?;
@@ -2387,9 +2409,10 @@ impl RecoveryService {
             .values()
             .any(|balance| balance.zatoshis > 0)
         {
-            crate::transparent_recovery::sapling_receiver(
+            crate::transparent_recovery::validate_transparent_destination(
                 &intent.request.destination,
                 session.runtime.network,
+                scan_target_height(&progress)?,
             )?;
         }
         if session.runtime.key_source.wallet_seed()?.is_some()
@@ -2472,6 +2495,7 @@ impl RecoveryService {
             &mut current_plan,
             &session.runtime,
             &standalone_transparent_indices,
+            &progress,
         )
         .await?;
         let exact_fees = intent.authorize_current_plan(&current_plan)?;
@@ -2497,14 +2521,8 @@ impl RecoveryService {
         refuse_memo_for_key_source(session.runtime.key_source.as_ref(), request.memo.as_deref())?;
         if session.runtime.key_source.wallet_seed()?.is_none() {
             if let Some(keys) = session.runtime.key_source.imported_keys() {
-                // Before the Sapling legs broadcast, not after: the
-                // transparent leg is last and is the only one that needs a
-                // Sapling receiver.
-                crate::transparent_recovery::refuse_destination_the_transparent_leg_cannot_reach(
-                    keys,
-                    &request.destination,
-                    session.runtime.network,
-                )?;
+                // The direct leg (if funded) was checked against its current
+                // target before authorizing any of the Sapling legs.
                 return sweep_imported_session(
                     &session.runtime,
                     keys,
@@ -2527,16 +2545,10 @@ impl RecoveryService {
             // The exact proposal above checked every leg before submission.
             // The proposal creates a direct leg only for a positive scanned
             // standalone balance. An imported key with no UTXOs must not
-            // require a Sapling receiver or enter the direct executor.
+            // restrict the destination or enter the direct executor.
             let has_direct_leg = backend_legs
                 .iter()
                 .any(|leg| matches!(leg, ExactSweepLeg::DirectTransparent { .. }));
-            if has_direct_leg {
-                crate::transparent_recovery::sapling_receiver(
-                    &request.destination,
-                    session.runtime.network,
-                )?;
-            }
             // The scan stores standalone balances by display account, not
             // individual key. When that aggregate is empty, skip every key;
             // otherwise let the executor resolve its selected keys' UTXOs.
@@ -2724,8 +2736,10 @@ fn build_sweep_proposal(
     donation_address: &str,
 ) -> ZeckResult<SweepProposal> {
     let destination = validate_destination_address(&request.destination, network)?;
-    let memo = normalized_memo_text(request.memo.as_deref())?;
-    let minimum_fee_zatoshis = u64::from(MINIMUM_FEE);
+    let memo = destination_memo(&destination, request.memo.as_deref())?;
+    let target = BlockHeight::from_u32(scan_target_height(progress)?);
+    let params = consensus_network(network);
+    let minimum_fee_zatoshis = u64::from(minimum_fee(&params, target));
 
     // Testnet forces the donation feature off.
     let effective_donation_address = if matches!(network, crate::models::ZeckNetwork::Testnet) {
@@ -2764,7 +2778,7 @@ fn build_sweep_proposal(
             // several shielding transactions by the selector; this is the
             // aggregate input-action estimate, while execution enforces each
             // proposal's exact fee against the user's cap before broadcast.
-            let shielding_fee_zatoshis = u64::from(MARGINAL_FEE)
+            let shielding_fee_zatoshis = u64::from(marginal_fee(&params, target))
                 .checked_mul(u64::from(account.transparent_utxo_count).max(2))
                 .ok_or_else(|| {
                     ZeckError::Internal("shielding fee estimate overflowed u64".to_owned())
@@ -2877,7 +2891,7 @@ fn build_sweep_proposal(
             } else {
                 "Estimated external recovery sweep after shielding completes.".to_owned()
             },
-            memo: Some(memo.clone()),
+            memo: memo.clone(),
         });
     }
 
@@ -2903,6 +2917,7 @@ fn build_sweep_proposal(
     };
 
     Ok(SweepProposal {
+        destination_is_pq_p2sh: destination.selects_pq_p2sh(),
         transactions,
         skipped_accounts,
         total_send_zatoshis,
@@ -2915,6 +2930,23 @@ fn build_sweep_proposal(
         follow_up_review_required,
         confirmation_notice: None,
     })
+}
+
+/// A PQ payment is transparent. Do not attach the HD recovery default or
+/// silently discard a user-supplied memo (which may identify a deposit).
+fn destination_memo(
+    destination: &crate::models::AddressInfo,
+    memo: Option<&str>,
+) -> ZeckResult<Option<String>> {
+    if destination.selects_pq_p2sh() {
+        if memo.is_some_and(|m| !m.trim().is_empty()) {
+            return Err(ZeckError::InvalidMemo(
+                "post-quantum transparent payments cannot carry a memo. Remove the memo or use a shielded destination.".to_owned(),
+            ));
+        }
+        return Ok(None);
+    }
+    normalized_memo_text(memo).map(Some)
 }
 
 /// Build the review from the same wallet proposals that execution will sign.
@@ -2931,11 +2963,24 @@ fn build_exact_sweep_proposal(
     let destination = validate_destination_address(&request.destination, network)?;
     let destination_address = ZcashAddress::try_from_encoded(&destination.encoded)
         .map_err(|err| ZeckError::InvalidAddress(err.to_string()))?;
-    let memo_text = normalized_memo_text(request.memo.as_deref())?;
-    let memo_bytes = Some(
-        MemoBytes::from_bytes(memo_text.as_bytes())
-            .map_err(|err| ZeckError::InvalidMemo(err.to_string()))?,
-    );
+    let destination_is_pq_p2sh = destination.selects_pq_p2sh();
+    let memo_text = destination_memo(&destination, request.memo.as_deref())?;
+    let memo_bytes = memo_text
+        .as_ref()
+        .map(|text| {
+            MemoBytes::from_bytes(text.as_bytes())
+                .map_err(|err| ZeckError::InvalidMemo(err.to_string()))
+        })
+        .transpose()?;
+    if destination_is_pq_p2sh {
+        use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
+        let height = BlockHeight::from_u32(scan_target_height(progress)?);
+        if !consensus_network(network).is_nu_active(NetworkUpgrade::Nu8, height) {
+            return Err(ZeckError::InvalidAddress(
+                "post-quantum transparent payments require NU8 on the selected network".to_owned(),
+            ));
+        }
+    }
     crate::donation::validate_donation_rate(request.donation_rate)?;
     crate::donation::validate_donor_email(request.donor_email.as_deref())?;
     let donation_address = execution_donation_address(network);
@@ -2943,7 +2988,11 @@ fn build_exact_sweep_proposal(
         .values()
         .any(|balance| balance.zatoshis > 0)
     {
-        crate::transparent_recovery::sapling_receiver(&destination.encoded, network)?;
+        crate::transparent_recovery::validate_transparent_destination(
+            &destination.encoded,
+            network,
+            scan_target_height(progress)?,
+        )?;
     }
     let donation_memo = Some(
         MemoBytes::from_bytes(
@@ -2953,7 +3002,11 @@ fn build_exact_sweep_proposal(
     );
     let mut transactions = Vec::new();
     let mut legs = Vec::new();
-    let mut skipped_accounts = Vec::new();
+    let mut skipped_accounts = progress
+        .summary
+        .as_ref()
+        .map(|summary| summary.excluded_pq_funds.clone())
+        .unwrap_or_default();
     let mut follow_up_review_required = false;
     let mut has_hd_leg = false;
     let mut direct_account_index = None;
@@ -2984,10 +3037,24 @@ fn build_exact_sweep_proposal(
                             "standalone transparent balance exceeds HD account balance".to_owned(),
                         )
                     })?;
-                if balance_covers_sweep_fee(transparent) {
+                // The standalone balance is reviewed separately below. Report
+                // only this HD leg if shielding is unavailable or too costly.
+                let mut shielding_skip = None;
+                if transparent > 0
+                    && balance_covers_sweep_fee(transparent, network, scan_target_height(progress)?)
+                {
                     let mut db =
                         open_wallet_db(workspace.wallet_db_path(), consensus_network(network))?;
                     if let Some(proposal) = propose_hd_shielding(&mut db, network, tracked)? {
+                        // The first stage pays a fee to shield into Ironwood.
+                        // At NU8 a follow-up send cannot move that value into
+                        // Sapling. Validate the final receiver before review.
+                        use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
+                        if consensus_network(network)
+                            .is_nu_active(NetworkUpgrade::Nu8, proposal.min_target_height().into())
+                        {
+                            crate::address::nu8_receiver(&destination.encoded, network)?;
+                        }
                         let fee = proposal_fee_zatoshis(&proposal)?;
                         let gross = proposal
                             .steps()
@@ -3006,39 +3073,57 @@ fn build_exact_sweep_proposal(
                                 "shielding fee exceeds selected inputs".to_owned(),
                             )
                         })?;
-                        transactions.push(ProposedTx {
-                            kind: ProposedTxKind::ShieldTransparent,
-                            leg_kind: crate::models::ProposedLegKind::Wallet,
-                            source_account: row.account_index,
-                            destination: row.unified_address.clone(),
-                            gross_zatoshis: gross,
-                            fee_zatoshis: fee,
-                            net_zatoshis: net,
-                            donation_zatoshis: 0,
-                            note: "Shielding stage only. Rescan after mining and review a new send proposal.".to_owned(),
-                            memo: None,
-                        });
-                        legs.push(ExactSweepLeg::HdShield {
-                            account_index: row.account_index,
-                            proposal,
-                        });
-                        follow_up_review_required = true;
-                        continue;
+                        let minimum = if destination_is_pq_p2sh {
+                            // Sapling spends must be batched separately. Only existing
+                            // Orchard-family funds could supplement this Ironwood note.
+                            crate::nu7_limits::pq_follow_up_minimum(
+                                &consensus_network(network),
+                                proposal.min_target_height().into(),
+                            )?
+                        } else {
+                            0
+                        };
+                        if checked_fee_total(net, row.orchard_zatoshis)? < minimum {
+                            shielding_skip = Some(format!(
+                                "The post-quantum payment needs at least {minimum} zatoshis after shielding."
+                            ));
+                        } else {
+                            transactions.push(ProposedTx {
+                                kind: ProposedTxKind::ShieldTransparent,
+                                leg_kind: crate::models::ProposedLegKind::Wallet,
+                                source_account: row.account_index,
+                                destination: row.unified_address.clone(),
+                                gross_zatoshis: gross,
+                                fee_zatoshis: fee,
+                                net_zatoshis: net,
+                                donation_zatoshis: 0,
+                                note: "Shielding stage only. Rescan after mining and review a new send proposal.".to_owned(),
+                                memo: None,
+                            });
+                            legs.push(ExactSweepLeg::HdShield {
+                                account_index: row.account_index,
+                                proposal,
+                            });
+                            follow_up_review_required = true;
+                            continue;
+                        }
                     }
                 }
+                if transparent > 0 {
+                    skipped_accounts.push(SkippedSweepAccount {
+                        account_index: row.account_index,
+                        gross_zatoshis: transparent,
+                        reason: shielding_skip.unwrap_or_else(|| {
+                            "No shieldable transparent UTXOs were available.".to_owned()
+                        }),
+                    });
+                }
                 if !hd_has_shielded_balance(row)? {
-                    if row.total_zatoshis > 0 {
-                        skipped_accounts.push(SkippedSweepAccount {
-                            account_index: row.account_index,
-                            gross_zatoshis: row.total_zatoshis,
-                            reason: "No spendable shielded notes or shieldable transparent UTXOs were available.".to_owned(),
-                        });
-                    }
                     continue;
                 }
                 let mut db =
                     open_wallet_db(workspace.wallet_db_path(), consensus_network(network))?;
-                if let Some((proposal, donation)) = propose_hd_send_max(
+                if let Some((bounded, donation)) = propose_hd_send_max(
                     &mut db,
                     network,
                     tracked.wallet_account_id,
@@ -3049,6 +3134,14 @@ fn build_exact_sweep_proposal(
                     request.donation_rate,
                     donation_memo.clone(),
                 )? {
+                    skipped_accounts.extend(bounded.skipped.into_iter().map(|batch| {
+                        SkippedSweepAccount {
+                            account_index: row.account_index,
+                            gross_zatoshis: batch.gross_zatoshis,
+                            reason: batch.reason,
+                        }
+                    }));
+                    let proposal = bounded.proposal;
                     let fee = proposal_fee_zatoshis(&proposal)?;
                     let net = proposal_payment_total(&proposal)?;
                     let gross = checked_fee_total(net, fee)?;
@@ -3061,8 +3154,8 @@ fn build_exact_sweep_proposal(
                         fee_zatoshis: fee,
                         net_zatoshis: net,
                         donation_zatoshis: donation,
-                        note: format!("Exact ZIP-317 send-max proposal; {} bounded transaction(s) recover all selected shielded notes.", proposal.steps().len()),
-                        memo: Some(memo_text.clone()),
+                        note: format!("Exact ZIP-317 send-max proposal for {} bounded shielded transaction(s).", proposal.steps().len()),
+                        memo: memo_text.clone(),
                     });
                     legs.push(ExactSweepLeg::HdSend {
                         account_index: row.account_index,
@@ -3072,8 +3165,8 @@ fn build_exact_sweep_proposal(
                 } else {
                     skipped_accounts.push(SkippedSweepAccount {
                         account_index: row.account_index,
-                        gross_zatoshis: row.total_zatoshis,
-                        reason: "No selectable shielded value cleared the ZIP-317 fee.".to_owned(),
+                        gross_zatoshis: checked_fee_total(row.sapling_zatoshis, row.orchard_zatoshis)?,
+                        reason: "No selectable shielded value cleared the ZIP-317 fee and recipient minimum.".to_owned(),
                     });
                 }
             }
@@ -3092,12 +3185,11 @@ fn build_exact_sweep_proposal(
                     &destination_address,
                 ) {
                     Ok(proposal) => proposal,
-                    Err(err) if is_insufficient_funds_error(&err.to_string()) => {
+                    Err(ZeckError::BelowDustThreshold(reason)) => {
                         skipped_accounts.push(SkippedSweepAccount {
                             account_index: row.account_index,
                             gross_zatoshis: row.sapling_zatoshis,
-                            reason: "No selectable imported Sapling value cleared the ZIP-317 fee."
-                                .to_owned(),
+                            reason,
                         });
                         continue;
                     }
@@ -3157,23 +3249,43 @@ fn build_exact_sweep_proposal(
     let (standalone_total, standalone_inputs) =
         fallback_transparent.unwrap_or((standalone_total, standalone_inputs));
     if standalone_total > 0 {
-        crate::transparent_recovery::sapling_receiver(&destination.encoded, network)?;
-        let fee = crate::transparent_recovery::transparent_sweep_fee(network, standalone_inputs)?;
+        let target = scan_target_height(progress)?;
+        let recipient = crate::transparent_recovery::transparent_receiver(
+            &destination.encoded,
+            network,
+            target,
+        )?;
+        let pool = recipient.pool_label();
+        let fee = recipient.fee_at_height(network, target, standalone_inputs)?;
         let account_index = standalone_transparent.keys().copied().min().unwrap_or(0);
         if let Some(net) = standalone_total.checked_sub(fee).filter(|net| *net > 0) {
-            direct_account_index = Some(account_index);
-            transactions.push(ProposedTx {
-                kind: ProposedTxKind::SweepShielded,
-                leg_kind: crate::models::ProposedLegKind::DirectTransparent,
-                source_account: account_index,
-                destination: destination.encoded.clone(),
-                gross_zatoshis: standalone_total,
-                fee_zatoshis: fee,
-                net_zatoshis: net,
-                donation_zatoshis: 0,
-                note: format!("Direct sweep of {standalone_inputs} standalone transparent UTXOs."),
-                memo: None,
-            });
+            match recipient.check_amount(net) {
+                Err(ZeckError::BelowDustThreshold(reason)) => {
+                    skipped_accounts.push(SkippedSweepAccount {
+                        account_index,
+                        gross_zatoshis: standalone_total,
+                        reason,
+                    })
+                }
+                Err(err) => return Err(err),
+                Ok(()) => {
+                    direct_account_index = Some(account_index);
+                    transactions.push(ProposedTx {
+                        kind: ProposedTxKind::SweepShielded,
+                        leg_kind: crate::models::ProposedLegKind::DirectTransparent,
+                        source_account: account_index,
+                        destination: destination.encoded.clone(),
+                        gross_zatoshis: standalone_total,
+                        fee_zatoshis: fee,
+                        net_zatoshis: net,
+                        donation_zatoshis: 0,
+                        note: format!(
+                            "Direct sweep of {standalone_inputs} standalone transparent UTXOs to {pool}."
+                        ),
+                        memo: None,
+                    });
+                }
+            }
         } else {
             skipped_accounts.push(SkippedSweepAccount {
                 account_index,
@@ -3217,8 +3329,17 @@ fn build_exact_sweep_proposal(
         .collect::<std::collections::HashSet<_>>();
     order_quoted_transactions(&mut transactions, &imported_indices);
     legs.sort_by_key(exact_leg_execution_rank);
+    let mut warning = if follow_up_review_required {
+        "This proposal covers shielding only for HD accounts with transparent funds. After mining, rescan and review the send-max stage.".to_owned()
+    } else {
+        "This proposal prices the spendable wallet inputs with the transaction builders used for execution.".to_owned()
+    };
+    if destination_is_pq_p2sh {
+        warning.push_str(" The final post-quantum payment is transparent. The receiver and amount will be public on the blockchain. No memo will be sent to this receiver.");
+    }
     Ok(ExactSweepPlan {
         quote: SweepProposal {
+            destination_is_pq_p2sh,
             transactions,
             skipped_accounts,
             total_send_zatoshis,
@@ -3226,11 +3347,7 @@ fn build_exact_sweep_proposal(
             net_received_zatoshis,
             total_donation_zatoshis,
             dry_run_default: true,
-            warning: Some(if follow_up_review_required {
-                "This proposal covers shielding only for HD accounts with transparent funds. After mining, rescan and review the send-max stage.".to_owned()
-            } else {
-                "This proposal prices the spendable wallet inputs with the transaction builders used for execution.".to_owned()
-            }),
+            warning: Some(warning),
             donation_note: (!has_hd_leg).then(|| SEEDLESS_DONATION_NOTE.to_owned()),
             follow_up_review_required,
             confirmation_notice: None,
@@ -3245,6 +3362,7 @@ async fn attach_direct_sweep_leg(
     plan: &mut ExactSweepPlan,
     runtime: &RuntimeScanConfig,
     standalone_indices: &[usize],
+    progress: &ScanProgress,
 ) -> ZeckResult<()> {
     let Some(account_index) = plan.direct_account_index else {
         return Ok(());
@@ -3294,17 +3412,29 @@ async fn attach_direct_sweep_leg(
     };
     utxos.sort_by_cached_key(canonical_transparent_input);
     let params = consensus_network(runtime.network);
-    let Some(direct_plan) = crate::transparent_recovery::plan_sweep(
+    let target_height = crate::transparent_recovery::direct_target_height(tip)?;
+    crate::transparent_recovery::require_same_sweep_rules(
+        runtime.network,
+        BlockHeight::from_u32(scan_target_height(progress)?),
+        BlockHeight::from_u32(target_height),
+    )?;
+    let quoted = direct_leg_quote(&plan.quote.transactions, account_index)?;
+    let recipient = crate::transparent_recovery::transparent_receiver(
+        &quoted.destination,
+        runtime.network,
+        target_height,
+    )?;
+    let Some(direct_plan) = crate::transparent_recovery::plan_sweep_for_recipient(
         &params,
-        BlockHeight::from_u32(tip.saturating_add(1)),
+        BlockHeight::from_u32(target_height),
         &utxos,
+        recipient,
     )?
     else {
         return Err(ZeckError::StaleSweepProposal(
             "direct sweep inputs disappeared".to_owned(),
         ));
     };
-    let quoted = direct_leg_quote(&plan.quote.transactions, account_index)?;
     if quoted.gross_zatoshis != direct_plan.total_input_zatoshis
         || quoted.fee_zatoshis != direct_plan.fee_zatoshis
         || quoted.net_zatoshis != direct_plan.output_zatoshis
@@ -3314,18 +3444,14 @@ async fn attach_direct_sweep_leg(
             "direct sweep UTXOs no longer match the reviewed amount and fee".to_owned(),
         ));
     }
-    let version = zcash_primitives::transaction::TxVersion::suggested_for_branch(
-        zcash_protocol::consensus::BranchId::for_height(
-            &params,
-            BlockHeight::from_u32(tip.saturating_add(1)),
-        ),
-    )
-    .header();
+    let version = recipient
+        .version_at_height(runtime.network, target_height)
+        .header();
     plan.legs.push(ExactSweepLeg::DirectTransparent {
         account_index,
         utxos,
         plan: direct_plan,
-        target_height: tip.saturating_add(1),
+        target_height,
         version,
     });
     plan.legs.sort_by_key(exact_leg_execution_rank);
@@ -3486,11 +3612,10 @@ fn build_seedless_sweep_proposal(
     }
 
     if let Some(account_index) = transparent_account {
-        // Refused in the preview too: its transparent transaction needs a
-        // Sapling receiver the address may not have.
-        crate::transparent_recovery::sapling_receiver(&destination, network)?;
-        let fee_zatoshis =
-            crate::transparent_recovery::transparent_sweep_fee(network, transparent_utxos)?;
+        let target = scan_target_height(progress)?;
+        let recipient =
+            crate::transparent_recovery::transparent_receiver(&destination, network, target)?;
+        let fee_zatoshis = recipient.fee_at_height(network, target, transparent_utxos)?;
         if transparent_zatoshis <= fee_zatoshis {
             proposal.skipped_accounts.push(SkippedSweepAccount {
                 account_index,
@@ -3501,6 +3626,7 @@ fn build_seedless_sweep_proposal(
             });
         } else {
             let net_zatoshis = transparent_zatoshis - fee_zatoshis;
+            recipient.check_amount(net_zatoshis)?;
             let add = |total: u64, value: u64| {
                 total.checked_add(value).ok_or_else(|| {
                     ZeckError::Internal("sweep proposal overflowed the supported range".to_owned())
@@ -3520,7 +3646,7 @@ fn build_seedless_sweep_proposal(
                 donation_zatoshis: 0,
                 note: format!(
                     "Estimated sweep of {transparent_utxos} transparent UTXO(s) straight to your \
-                     destination's Sapling receiver, in one transaction."
+                     destination in one transaction."
                 ),
                 memo: None,
             });
@@ -3739,9 +3865,8 @@ async fn execute_sweep_for_session(
     let mut total_donation_zatoshis = 0u64;
     let mut follow_up_review_required = false;
     let mut results = Vec::new();
-    // Accounts that held a balance but moved nothing (all spendable value below
-    // the ZIP-317 fee floor). Collected so the completion screen can show the
-    // skip instead of it being silent.
+    // Include unsupported or uneconomic balances even when other funds on
+    // the same account were swept.
     let mut skipped_accounts: Vec<SkippedSweepAccount> = Vec::new();
 
     let preferred_endpoint = progress
@@ -3942,9 +4067,8 @@ fn apply_recorded_shield_follow_up(outcome: &mut SweepOutcome, quote: &[Proposed
 ///   records plus the error message, including an uncertain first submission.
 /// - Aborted before any submission (empty `results`) → propagate the `Err`.
 ///
-/// `skipped_accounts` records accounts that held a balance but moved nothing
-/// (every spendable note below the ZIP-317 fee floor); it rides along on the
-/// `Ok` outcomes so the UI can surface the skip.
+/// `skipped_accounts` records the individual balances left behind on a full
+/// or partial success so the UI can surface each skip.
 fn assemble_sweep_outcome(
     results: Vec<TxBroadcastResult>,
     skipped_accounts: Vec<SkippedSweepAccount>,
@@ -4034,10 +4158,13 @@ fn propose_hd_shielding(
         CoinbaseFilter::AllTransparentOutputs,
         None,
     ) {
-        Ok(proposal) => Ok(Some(proposal)),
+        Ok(proposal) => {
+            crate::nu7_limits::validate_proposal(&consensus_network(network), &proposal)?;
+            Ok(Some(proposal))
+        }
         Err(err) => {
             let message = format!("building shielding proposal: {err}");
-            if is_insufficient_funds_error(&message) {
+            if is_insufficient_funds_error(&err) {
                 tracing::warn!(
                     "account {}: transparent funds not shieldable — {message}",
                     tracked_account.derived.index,
@@ -4053,7 +4180,7 @@ fn propose_hd_shielding(
 async fn execute_shielding_step(
     ctx: &mut SweepStepCtx<'_>,
     tracked_account: &TrackedAccount,
-    transparent_account: &zcash_transparent::keys::AccountPrivKey,
+    transparent_account: &zcash_keys::keys::transparent::AccountPrivKey,
     usk: &UnifiedSpendingKey,
     proposal: &HdSweepProposal,
 ) -> ZeckResult<u64> {
@@ -4090,7 +4217,7 @@ async fn execute_shielding_step(
         tracked_account.derived.index,
         txids.into_iter().collect(),
         "shielding",
-        fee_zatoshis,
+        proposal,
     )
     .await?;
 
@@ -4099,7 +4226,7 @@ async fn execute_shielding_step(
 
 fn standalone_transparent_signing_keys(
     tracked_account: &TrackedAccount,
-    transparent_account: &zcash_transparent::keys::AccountPrivKey,
+    transparent_account: &zcash_keys::keys::transparent::AccountPrivKey,
 ) -> ZeckResult<HashMap<zcash_transparent::address::TransparentAddress, Vec<secp256k1::SecretKey>>>
 {
     let mut keys = HashMap::new();
@@ -4115,13 +4242,6 @@ fn standalone_transparent_signing_keys(
     Ok(keys)
 }
 
-/// Build a two-output proposal that splits the full account balance between a
-/// donation output and the user's destination, converging on the ZIP-317 fee so
-/// that no change output remains.
-///
-/// Returns `Some(proposal)` once the candidate fee matches the proposal's
-/// computed fee, or `None` if convergence (or a positive user remainder) could
-/// not be achieved — in which case the caller falls back to the donation-free
 /// Reduce a donation-split build result to a concrete `Proposal`, falling
 /// back to the donation-free `max_proposal` on both `Ok(None)` (the
 /// helper's intentional fallback signal) and `Err(_)` (any unexpected
@@ -4151,8 +4271,8 @@ fn donation_proposal_or_fallback<P>(
     }
 }
 
-/// send-max sweep. This is a pure extraction of the inline two-pass logic; the
-/// checked arithmetic, convergence loop, and fallback semantics are unchanged.
+/// Split the full account balance between the shielded donation and the
+/// recipient. Return None if no positive remainder or stable fee is found.
 #[allow(clippy::too_many_arguments)]
 fn build_donation_split_proposal(
     wallet_db: &mut SweepWalletDb,
@@ -4164,6 +4284,7 @@ fn build_donation_split_proposal(
     donation_memo: Option<MemoBytes>,
     send_amount: u64,
     send_max_fee: u64,
+    target_height: BlockHeight,
     donation: u64,
 ) -> ZeckResult<Option<zcash_client_backend::proposal::Proposal<StandardFeeRule, ReceivedNoteId>>> {
     let total_spendable = send_amount.checked_add(send_max_fee).ok_or_else(|| {
@@ -4171,14 +4292,11 @@ fn build_donation_split_proposal(
     })?;
     // Iterative fee convergence: two fixed payments summing to
     // (total_spendable - fee) drive change to zero once the candidate fee
-    // matches the proposal's computed fee. Seed from the send-max fee PLUS one
-    // ZIP-317 marginal action: the extra donation output costs exactly that, so
-    // iteration 1 already has enough fee budget and `propose_transfer` doesn't
-    // fail with insufficient funds before the loop can adjust. (Seeding from the
-    // bare single-output send-max fee under-budgets the donation output and was
-    // the bug that made every donation silently fall back to a donation-free
-    // sweep.)
-    let mut candidate_fee = send_max_fee.saturating_add(u64::from(MARGINAL_FEE));
+    // matches the proposal's computed fee. Start with one extra marginal
+    // action. A PQ payment may require two extra actions for the first
+    // Ironwood bundle, so retry below if the initial fee is insufficient.
+    let increment = u64::from(marginal_fee(&consensus_network(network), target_height));
+    let mut candidate_fee = send_max_fee.saturating_add(increment);
     for _ in 0..MAX_FEE_CONVERGENCE_ITERS {
         let remainder = total_spendable
             .checked_sub(donation)
@@ -4241,34 +4359,30 @@ fn build_donation_split_proposal(
                 ShieldedPool::Ironwood,
             ]),
             // No advisory input locks; no transaction-version override, so the library
-            // selects the version required at the target height (V6 from Ironwood
-            // activation onward).
+            // selects V7 for PQ payments and the branch default otherwise.
             None,
             None,
         ) {
             Ok(proposal) => {
                 let fee = proposal_fee_zatoshis(&proposal)?;
                 if fee == candidate_fee {
-                    return Ok(Some(proposal));
+                    // A split may leave a dust PQ output after batching. Fall
+                    // back to the original send-max if the donation cannot fit.
+                    return crate::nu7_limits::bound_send_max(
+                        &consensus_network(network),
+                        proposal,
+                    )
+                    .map(Some);
                 }
                 candidate_fee = fee;
             }
-            // The seed candidate fee is the *single-output* send-max fee, which
-            // under-budgets the extra donation output — so the first proposal
-            // fails with "insufficient funds" before the fee can converge. Raise
-            // the candidate by one ZIP-317 marginal action and retry rather than
-            // aborting the donation. THIS is the bug that made the donation split
-            // silently fall back to a donation-free sweep on every sweep; the
-            // path was never exercised end-to-end (all tests pass donation_rate
-            // = None / use string stand-ins).
-            Err(err) if is_insufficient_funds_error(&err.to_string()) => {
-                candidate_fee = candidate_fee
-                    .checked_add(u64::from(MARGINAL_FEE))
-                    .ok_or_else(|| {
-                        ZeckError::Internal(
-                            "donation fee convergence overflowed the supported range".to_owned(),
-                        )
-                    })?;
+            // A new shielded donation bundle can add another padded action.
+            Err(err) if is_insufficient_funds_error(&err) => {
+                candidate_fee = candidate_fee.checked_add(increment).ok_or_else(|| {
+                    ZeckError::Internal(
+                        "donation fee convergence overflowed the supported range".to_owned(),
+                    )
+                })?;
             }
             Err(err) => {
                 return Err(ZeckError::TransactionBuild(format!(
@@ -4295,12 +4409,7 @@ fn propose_hd_send_max(
     donation_address: &str,
     donation_rate: Option<f64>,
     donation_memo: Option<MemoBytes>,
-) -> ZeckResult<
-    Option<(
-        zcash_client_backend::proposal::Proposal<StandardFeeRule, ReceivedNoteId>,
-        u64,
-    )>,
-> {
+) -> ZeckResult<Option<(crate::nu7_limits::BoundedSendMax<ReceivedNoteId>, u64)>> {
     // Pass 1 — measure the full-account send-max proposal (build only, no broadcast).
     let max_proposal = match propose_send_max_transfer::<_, _, _, Infallible>(
         wallet_db,
@@ -4325,9 +4434,12 @@ fn propose_hd_send_max(
         None,
     ) {
         Ok(proposal) => proposal,
+        Err(zcash_client_backend::data_api::error::Error::Proposal(
+            zcash_client_backend::proposal::ProposalError::PqPaymentBelowDustThreshold { .. },
+        )) => return Ok(None),
         Err(err) => {
             let message = format!("building sweep proposal: {err}");
-            if is_insufficient_funds_error(&message) {
+            if is_insufficient_funds_error(&err) {
                 // No selectable shielded value clears the fee floor (dust
                 // notes, or nothing spendable at the required confirmations).
                 // Skip this account rather than aborting the whole sweep.
@@ -4386,28 +4498,40 @@ fn propose_hd_send_max(
             donation_memo.clone(),
             send_amount,
             send_max_fee,
+            max_proposal.min_target_height().into(),
             donation,
         );
         donation_proposal_or_fallback(split_result, max_proposal, donation, account_index)
     };
 
-    let proposal = crate::nu7_limits::bound_send_max(&consensus_network(network), proposal)?;
-    let donation_zatoshis = if donation_zatoshis > 0 {
-        proposal.steps().iter().try_fold(0u64, |sum, step| {
-            checked_fee_total(
-                sum,
-                step.transaction_request()
-                    .payments()
-                    .get(&0)
-                    .and_then(|payment| payment.amount())
-                    .map(u64::from)
-                    .unwrap_or(0),
-            )
-        })?
-    } else {
-        0
-    };
-    Ok(Some((proposal, donation_zatoshis)))
+    if donation_zatoshis == 0 {
+        return match crate::nu7_limits::bound_send_max_with_skips(
+            &consensus_network(network),
+            proposal,
+        ) {
+            Err(ZeckError::BelowDustThreshold(_)) => Ok(None),
+            result => Ok(Some((result?, 0))),
+        };
+    }
+    // A successful donation split was already bounded without skipping inputs.
+    let donation_zatoshis = proposal.steps().iter().try_fold(0u64, |sum, step| {
+        checked_fee_total(
+            sum,
+            step.transaction_request()
+                .payments()
+                .get(&0)
+                .and_then(|payment| payment.amount())
+                .map(u64::from)
+                .unwrap_or(0),
+        )
+    })?;
+    Ok(Some((
+        crate::nu7_limits::BoundedSendMax {
+            proposal,
+            skipped: Vec::new(),
+        },
+        donation_zatoshis,
+    )))
 }
 
 async fn execute_send_max_step(
@@ -4487,7 +4611,7 @@ async fn execute_send_max_step(
         tracked_account.derived.index,
         txids,
         "sweep",
-        fee_zatoshis,
+        proposal,
     )
     .await;
     // Account for every retained result before propagating a later failure.
@@ -4744,6 +4868,9 @@ fn assemble_imported_sweep_outcome_for_legs(
         assembled
     })
 }
+
+#[cfg(test)]
+mod nu8_tests;
 
 #[cfg(test)]
 mod tests {
@@ -5137,6 +5264,7 @@ mod tests {
         progress.synced_to_height = Some(100);
         progress.summary = Some(ScanSummary {
             total_zatoshis: 90_000,
+            excluded_pq_funds: Vec::new(),
             authoritative_balances: true,
             note: String::new(),
             workspace_dir: String::new(),
@@ -5146,6 +5274,7 @@ mod tests {
 
     fn reviewed_proposal() -> crate::models::SweepProposal {
         crate::models::SweepProposal {
+            destination_is_pq_p2sh: false,
             transactions: Vec::new(),
             donation_note: None,
             skipped_accounts: Vec::new(),
@@ -5235,6 +5364,7 @@ mod tests {
         request.max_fee_zatoshis = None;
         let mut intent = ReviewedSweepIntent::capture(request, &session, &progress);
         let quote = super::SweepProposal {
+            destination_is_pq_p2sh: false,
             transactions: vec![],
             donation_note: None,
             skipped_accounts: vec![],
@@ -5365,6 +5495,7 @@ mod tests {
     fn reviewed_quote(transactions: Vec<super::ProposedTx>) -> super::SweepProposal {
         let total_fee_zatoshis = transactions.iter().map(|tx| tx.fee_zatoshis).sum();
         super::SweepProposal {
+            destination_is_pq_p2sh: false,
             transactions,
             donation_note: None,
             skipped_accounts: vec![],
@@ -5506,6 +5637,44 @@ mod tests {
         assert!(super::require_fee_matches(hd_fee, 15_000).is_ok());
         let cumulative = super::checked_fee_total(direct_fee, hd_fee).unwrap();
         assert!(super::enforce_max_fee(cumulative, Some(25_000)).is_ok());
+    }
+
+    #[test]
+    fn unchanged_direct_inputs_fee_and_version_still_require_review_across_nu8() {
+        use crate::transparent_recovery::{
+            tests_support::{addr, utxo},
+            TransparentSweepPlan,
+        };
+        use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
+        for network in [ZeckNetwork::Mainnet, ZeckNetwork::Testnet] {
+            let activation = u32::from(
+                crate::workspace::consensus_network(network)
+                    .activation_height(NetworkUpgrade::Nu8)
+                    .unwrap(),
+            );
+            let plan_at = |target_height| super::ExactSweepPlan {
+                quote: reviewed_quote(vec![reviewed_tx(0, ProposedTxKind::SweepShielded, 3_000)]),
+                legs: vec![super::ExactSweepLeg::DirectTransparent {
+                    account_index: 0,
+                    utxos: vec![utxo(addr(3), 100_000, 1)],
+                    plan: TransparentSweepPlan {
+                        input_count: 1,
+                        total_input_zatoshis: 100_000,
+                        fee_zatoshis: 3_000,
+                        output_zatoshis: 97_000,
+                    },
+                    target_height,
+                    version: zcash_primitives::transaction::TxVersion::V6.header(),
+                }],
+                direct_account_index: Some(0),
+                network,
+            };
+            let before = plan_at(activation - 1).canonical_inputs();
+            let after = plan_at(activation).canonical_inputs();
+            assert_eq!(before, plan_at(activation - 2).canonical_inputs());
+            assert_ne!(before, after);
+            assert_eq!(after, plan_at(activation + 1).canonical_inputs());
+        }
     }
 
     #[test]
@@ -6142,7 +6311,7 @@ mod tests {
             phase: ScanPhase::Complete,
             blocks_scanned: 1,
             blocks_total: 1,
-            synced_to_height: None,
+            synced_to_height: Some(3_000_000),
             elapsed_seconds: None,
             estimated_remaining_seconds: None,
             accounts: vec![account],
@@ -6945,50 +7114,48 @@ mod tests {
 
     #[test]
     fn balance_at_or_below_fee_floor_is_not_sweepable() {
-        use super::{balance_covers_sweep_fee, MIN_SHIELDED_SEND_FEE_ZATOSHIS};
-        // A balance at or below the ZIP-317 fee floor cannot be swept — the fee
-        // would consume it all, hard-failing the shielding/send proposal. This
-        // predicate is what gates both execution steps so they skip such dust
-        // exactly as `build_sweep_proposal` does (instead of erroring the sweep).
-        assert!(!balance_covers_sweep_fee(0));
-        assert!(!balance_covers_sweep_fee(
-            MIN_SHIELDED_SEND_FEE_ZATOSHIS - 1
-        ));
-        assert!(!balance_covers_sweep_fee(MIN_SHIELDED_SEND_FEE_ZATOSHIS)); // == floor: fee eats it all
-        assert!(balance_covers_sweep_fee(MIN_SHIELDED_SEND_FEE_ZATOSHIS + 1));
+        for (network, reduction, nu8) in [
+            (ZeckNetwork::Mainnet, 3_590_000, 3_685_000),
+            (ZeckNetwork::Testnet, 4_465_026, 4_726_000),
+        ] {
+            for (height, floor) in [(reduction - 1, 10_000), (reduction, 2_000), (nu8, 2_000)] {
+                assert!(!super::balance_covers_sweep_fee(floor, network, height));
+                assert!(super::balance_covers_sweep_fee(floor + 1, network, height));
+            }
+        }
     }
 
     #[test]
     fn insufficient_funds_proposal_errors_are_detected_for_skip() {
         use super::is_insufficient_funds_error;
-        // The exact zcash_client_backend phrasing the sweep must treat as
-        // "this account is unsweepable, skip it" rather than a fatal sweep abort
-        // — this is the case `balance_covers_sweep_fee` (summed balance) misses
-        // when the value is dust UTXOs or outside the shieldable receivers.
-        assert!(is_insufficient_funds_error(
-            "building shielding proposal: Change output generation failed: \
-             Insufficient funds: required 10000 zatoshis, but only 0 zatoshis were available"
-        ));
-        assert!(is_insufficient_funds_error(
-            "building sweep proposal: Insufficient funds: required 10000, but only 5000 were available"
-        ));
-        // Unrelated build failures MUST still abort (not be silently skipped).
-        assert!(!is_insufficient_funds_error(
-            "building shielding proposal: network validation failed"
-        ));
-        assert!(!is_insufficient_funds_error(
-            "creating shielding transaction: prover initialization failed"
-        ));
+        use zcash_client_backend::{data_api::error::Error, fees::ChangeError};
+        use zcash_protocol::value::Zatoshis;
+        type TestError = Error<(), (), (), (), (), ()>;
+        let available = Zatoshis::ZERO;
+        let required = Zatoshis::const_from_u64(10_000);
+        assert!(is_insufficient_funds_error(&TestError::Change(
+            ChangeError::InsufficientFunds {
+                available,
+                required
+            }
+        )));
+        assert!(is_insufficient_funds_error(&TestError::InsufficientFunds {
+            available,
+            required
+        }));
+        assert!(!is_insufficient_funds_error(&TestError::DataSource(())));
+        assert!(!is_insufficient_funds_error(&TestError::KeyNotRecognized));
     }
 
     #[test]
-    fn execution_dust_floor_matches_proposal_minimum_fee() {
-        use super::MIN_SHIELDED_SEND_FEE_ZATOSHIS;
-        use zcash_primitives::transaction::fees::zip317::MINIMUM_FEE;
-        // The execution-side dust floor MUST equal the proposal's ZIP-317
-        // `minimum_fee_zatoshis`, or the dry run and the actual sweep would
-        // disagree on which accounts to skip — the divergence this fix closes.
-        assert_eq!(MIN_SHIELDED_SEND_FEE_ZATOSHIS, u64::from(MINIMUM_FEE));
+    fn scan_target_requires_a_known_next_block() {
+        let mut p = progress_with_accounts(vec![]);
+        for invalid in [None, Some(0), Some(u64::from(u32::MAX)), Some(u64::MAX)] {
+            p.synced_to_height = invalid;
+            assert!(super::scan_target_height(&p).is_err());
+        }
+        p.synced_to_height = Some(3_684_999);
+        assert_eq!(super::scan_target_height(&p).unwrap(), 3_685_000);
     }
 
     #[test]
@@ -7106,7 +7273,7 @@ mod tests {
             phase: ScanPhase::Complete,
             blocks_scanned: 1,
             blocks_total: 1,
-            synced_to_height: None,
+            synced_to_height: Some(3_000_000),
             elapsed_seconds: None,
             estimated_remaining_seconds: None,
             accounts,
@@ -7375,9 +7542,9 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            error
-                .to_string()
-                .contains("destination must include an Orchard or Sapling receiver"),
+            error.to_string().contains(
+                "destination must include an Orchard, Sapling or post-quantum transparent receiver"
+            ),
             "funded direct leg was not refused before execution: {error}"
         );
     }
@@ -7896,6 +8063,7 @@ mod propose_workspace_guard_tests {
         let handle = ScanHandle::new();
         let mut task_state = ScanTaskState::new(handle.clone());
         task_state.progress.phase = ScanPhase::Complete;
+        task_state.progress.synced_to_height = Some(3_000_000);
         task_state.progress.accounts = vec![account];
         task_state.workspace = Some(workspace.clone());
 
@@ -10489,6 +10657,7 @@ pub(crate) mod leg_fee_pin_tests {
     fn plan_with_leg_fee(fee: u64) -> ExactSweepPlan {
         let proposal = offline_proposal::<Infallible>(fee);
         let quote = SweepProposal {
+            destination_is_pq_p2sh: false,
             transactions: vec![ProposedTx {
                 kind: ProposedTxKind::ShieldTransparent,
                 leg_kind: crate::models::ProposedLegKind::Wallet,
@@ -10619,44 +10788,37 @@ pub(crate) mod leg_fee_pin_tests {
     }
 
     #[test]
-    fn same_version_nu7_branch_change_invalidates_review_on_both_networks() {
+    fn same_version_branch_change_invalidates_review_on_both_networks() {
         use zcash_primitives::transaction::TxVersion;
-        use zcash_protocol::consensus::{BranchId, NetworkUpgrade, Parameters};
+        use zcash_protocol::consensus::BranchId;
         for network in [ZeckNetwork::Mainnet, ZeckNetwork::Testnet] {
             let params = consensus_network(network);
-            let activation = params.activation_height(NetworkUpgrade::Nu7).unwrap();
-            assert_eq!(
-                BranchId::for_height(&params, activation - 1),
-                BranchId::Nu6_3
-            );
-            assert_eq!(
-                TxVersion::suggested_for_branch(BranchId::Nu6_3),
-                TxVersion::V6
-            );
-            assert_eq!(
-                TxVersion::suggested_for_branch(BranchId::Nu7),
-                TxVersion::V6
-            );
-            let template = offline_proposal::<Infallible>(10_000);
-            for explicit in [None, Some(TxVersion::V6)] {
-                let at = |height: BlockHeight| {
-                    Proposal::multi_step(
-                        *template.fee_rule(),
-                        height.into(),
-                        template.confirmations_policy(),
-                        template.steps().clone(),
-                    )
-                    .unwrap()
-                    .with_proposed_version(explicit)
-                };
-                assert_ne!(
-                    canonical_proposal(&at(activation - 1), network),
-                    canonical_proposal(&at(activation), network)
-                );
-                assert_eq!(
-                    canonical_proposal(&at(activation), network),
-                    canonical_proposal(&at(activation + 1), network)
-                );
+            for (activation, previous, current) in crate::test_support::recovery_upgrades(network) {
+                let activation = BlockHeight::from_u32(activation);
+                assert_eq!(BranchId::for_height(&params, activation - 1), previous);
+                assert_eq!(TxVersion::suggested_for_branch(previous), TxVersion::V6);
+                assert_eq!(TxVersion::suggested_for_branch(current), TxVersion::V6);
+                let template = offline_proposal::<Infallible>(10_000);
+                for explicit in [None, Some(TxVersion::V6)] {
+                    let at = |height: BlockHeight| {
+                        Proposal::multi_step(
+                            *template.fee_rule(),
+                            height.into(),
+                            template.confirmations_policy(),
+                            template.steps().clone(),
+                        )
+                        .unwrap()
+                        .with_proposed_version(explicit)
+                    };
+                    assert_ne!(
+                        canonical_proposal(&at(activation - 1), network),
+                        canonical_proposal(&at(activation), network)
+                    );
+                    assert_eq!(
+                        canonical_proposal(&at(activation), network),
+                        canonical_proposal(&at(activation + 1), network)
+                    );
+                }
             }
         }
     }
@@ -11204,13 +11366,14 @@ mod zip317_fee_fidelity_tests {
             .compute_balance::<_, u32>(
                 &network,
                 height.into(),
+                zcash_primitives::transaction::TxVersion::V5,
                 height,
                 &zcash_client_backend::data_api::anchor_retention::PoolMigrationParams::new(
                     zcash_protocol::zip318::BlockSpacing::UNIFORM,
                     zcash_client_backend::data_api::anchor_retention::AnchorRetentionInterval::ZIP_318,
                 ),
                 &[] as &[Infallible],
-                &[] as &[zcash_transparent::bundle::TxOut],
+                &[] as &[zcash_transparent::bundle::TxOut<Zatoshis>],
                 &(
                     sapling::builder::BundleType::DEFAULT,
                     &spends[..],
@@ -11281,6 +11444,7 @@ mod zip317_fee_fidelity_tests {
         let built = builder
             .build(
                 &zcash_transparent::builder::TransparentSigningSet::new(),
+                &zcash_transparent::builder::NoPqKeys,
                 &[extsk],
                 &[],
                 wallet_rng(),

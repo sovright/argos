@@ -144,9 +144,11 @@ fn nu7_v5_and_v6_wire_bytes_parse_and_roundtrip_without_placeholder_branch() {
 
 #[cfg(feature = "argos-network")]
 fn qualified_params_at(height: u32) -> argos_core::workspace::ArgosParams {
-    let mut local = argos_core::workspace::regtest_local_network();
-    local.nu7 = Some(height.into());
-    argos_core::workspace::ArgosParams::Regtest(local)
+    argos_core::workspace::ArgosParams::Regtest(
+        argos_core::workspace::regtest_local_network()
+            .activating_through(NetworkUpgrade::Nu7, height.into())
+            .unwrap(),
+    )
 }
 
 #[cfg(feature = "argos-network")]
@@ -155,6 +157,10 @@ fn qualified_schedule_crosses_nu7_without_changing_legacy_fixtures() {
     use argos_core::workspace::ArgosParams;
     assert_eq!(
         ArgosParams::regtest_all_active().activation_height(NetworkUpgrade::Nu7),
+        None
+    );
+    assert_eq!(
+        qualified_params_at(REGTEST_NU7_HEIGHT).activation_height(NetworkUpgrade::Nu8),
         None
     );
     for height in [

@@ -173,7 +173,10 @@ function startScanHarness({ fail = true, wallet = true, keys = true } = {}) {
   const start = source.indexOf('$(' + '"start-scan").addEventListener("click"');
   const body = source.indexOf("async () => {", start);
   const end = source.indexOf("\n});\n", body);
-  h.run = vm.runInContext(`(${source.slice(body, end + 2)})`, context);
+  const destinationStart = source.indexOf("function selectsPqDestination(");
+  const destinationEnd = source.indexOf("async function validateDestination(", destinationStart);
+  const destinationHelpers = source.slice(destinationStart, destinationEnd);
+  h.run = vm.runInContext(`${destinationHelpers}(${source.slice(body, end + 2)})`, context);
   return h;
 }
 

@@ -1,4 +1,4 @@
-//! NU7 activation, fresh network evidence, and signed transaction validation.
+//! NU7 spacing activation, fresh network evidence, and signed transaction validation through NU8.
 //!
 //! This is an RPC evidence check, not independent consensus verification.
 use std::time::Duration;
@@ -106,6 +106,14 @@ pub(crate) fn validate_transaction_for_tip(
             tx.consensus_branch_id()
         )));
     }
+    if tx.version() == zcash_primitives::transaction::TxVersion::V7 {
+        tx.check_v7_contextual_rules(&params, height)
+            .map_err(|err| {
+                ZeckError::Broadcast(format!(
+                    "invalid v7 transaction for the next block: {err:?}; nothing was submitted"
+                ))
+            })?;
+    }
     let expiry = u32::from(tx.expiry_height());
     if expiry != 0 && tip >= expiry {
         return Err(ZeckError::Broadcast(format!(
@@ -191,6 +199,7 @@ mod tests {
                 None,
                 None,
             )
+            .unwrap()
             .freeze()
             .unwrap()
         }
@@ -200,35 +209,40 @@ mod tests {
     fn signed_branch_must_still_match_after_proving_on_both_networks() {
         use zcash_primitives::transaction::TxVersion;
         for network in [ZeckNetwork::Mainnet, ZeckNetwork::Testnet] {
-            let activation = activation_height(network).unwrap();
-            for version in [TxVersion::V5, TxVersion::V6] {
-                let tx = signed_fixture(BranchId::Nu6_3, version, activation + 120);
-                let mut before = vec![];
-                tx.write(&mut before).unwrap();
-                assert!(validate_transaction_for_tip(network, activation - 2, &tx).is_ok());
-                for tip in [activation - 1, activation, activation + 1] {
-                    assert!(validate_transaction_for_tip(network, tip, &tx)
-                        .unwrap_err()
-                        .to_string()
-                        .contains("branch"));
+            for (activation, previous, current) in crate::test_support::recovery_upgrades(network) {
+                for version in [TxVersion::V5, TxVersion::V6] {
+                    let tx = signed_fixture(previous, version, activation + 120);
+                    let mut before = vec![];
+                    tx.write(&mut before).unwrap();
+                    assert!(validate_transaction_for_tip(network, activation - 2, &tx).is_ok());
+                    for tip in [activation - 1, activation, activation + 1] {
+                        assert!(validate_transaction_for_tip(network, tip, &tx)
+                            .unwrap_err()
+                            .to_string()
+                            .contains("branch"));
+                    }
+                    let mut after = vec![];
+                    tx.write(&mut after).unwrap();
+                    assert_eq!(
+                        before, after,
+                        "rejecting an obsolete branch preserves the signed evidence"
+                    );
+                    let current = signed_fixture(current, version, activation + 120);
+                    assert!(
+                        validate_transaction_for_tip(network, activation - 1, &current).is_ok()
+                    );
+                    assert!(validate_transaction_for_tip(network, activation, &current).is_ok());
+                    assert!(
+                        validate_transaction_for_tip(network, activation + 1, &current).is_ok()
+                    );
+                    assert!(
+                        validate_transaction_for_tip(network, activation - 2, &current).is_err(),
+                        "a reorg across activation also invalidates a new-branch signature"
+                    );
                 }
-                let mut after = vec![];
-                tx.write(&mut after).unwrap();
-                assert_eq!(
-                    before, after,
-                    "rejecting an obsolete branch preserves the signed evidence"
-                );
-                let current = signed_fixture(BranchId::Nu7, version, activation + 120);
-                assert!(validate_transaction_for_tip(network, activation - 1, &current).is_ok());
-                assert!(validate_transaction_for_tip(network, activation, &current).is_ok());
-                assert!(validate_transaction_for_tip(network, activation + 1, &current).is_ok());
-                assert!(
-                    validate_transaction_for_tip(network, activation - 2, &current).is_err(),
-                    "a reorg across activation also invalidates a new-branch signature"
-                );
+                let legacy = signed_fixture(BranchId::Nu6_3, TxVersion::V4, activation + 120);
+                assert!(validate_transaction_for_tip(network, activation - 1, &legacy).is_err());
             }
-            let legacy = signed_fixture(BranchId::Nu6_3, TxVersion::V4, activation + 120);
-            assert!(validate_transaction_for_tip(network, activation - 1, &legacy).is_err());
         }
     }
 
@@ -281,6 +295,35 @@ mod tests {
             now,
         )
     }
+    #[test]
+    fn server_branch_tracks_tip_even_when_next_block_activates_nu8() {
+        for network in [ZeckNetwork::Mainnet, ZeckNetwork::Testnet] {
+            let params = consensus_network(network);
+            let activation = u32::from(params.activation_height(NetworkUpgrade::Nu8).unwrap());
+            let (mut info, mut latest, mut block, now) = fixture();
+            if network == ZeckNetwork::Testnet {
+                info.chain_name = "test".into();
+                info.sapling_activation_height = u64::from(u32::from(
+                    params.activation_height(NetworkUpgrade::Sapling).unwrap(),
+                ));
+            }
+            for height in [activation - 1, activation, activation + 1] {
+                info.block_height = u64::from(height);
+                latest.height = info.block_height;
+                block.height = info.block_height;
+                for branch in [BranchId::Nu7, BranchId::Nu8] {
+                    info.consensus_branch_id = format!("{:08x}", u32::from(branch));
+                    let result = validate_tip_evidence(network, &info, &latest, &block, now);
+                    if (height >= activation) == (branch == BranchId::Nu8) {
+                        assert_eq!(result.unwrap(), height);
+                    } else {
+                        assert!(result.unwrap_err().to_string().contains("branch"));
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn fresh_tip_rejects_stale_wrong_network_branch_and_hash() {
         let (info, latest, block, now) = fixture();

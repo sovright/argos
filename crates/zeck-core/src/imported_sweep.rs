@@ -142,7 +142,15 @@ where
         &LockedInputPolicy::Exclude,
         None,
     )
-    .map_err(|err| ZeckError::TransactionBuild(format!("proposing the Sapling sweep: {err}")))?;
+    .map_err(|err| match err {
+        zcash_client_backend::data_api::error::Error::Proposal(
+            zcash_client_backend::proposal::ProposalError::PqPaymentBelowDustThreshold { .. },
+        ) => ZeckError::BelowDustThreshold(err.to_string()),
+        _ if crate::service::is_insufficient_funds_error(&err) => {
+            ZeckError::BelowDustThreshold(err.to_string())
+        }
+        _ => ZeckError::TransactionBuild(format!("proposing the Sapling sweep: {err}")),
+    })?;
     crate::nu7_limits::bound_send_max(params, proposal)
 }
 
@@ -270,6 +278,9 @@ where
     })?;
     let mut spend_scopes = Vec::new();
     let pczt = LowLevelSigner::new(pczt)
+        .map_err(|err| {
+            ZeckError::TransactionBuild(format!("validating the Sapling PCZT: {err:?}"))
+        })?
         .sign_sapling_with(|_, bundle, _| {
             spend_scopes = bundle
                 .spends()
@@ -305,7 +316,9 @@ where
     // exists too. Every bundle present needs a proof or the extractor
     // fails with `MissingProof`, so ask the Prover what it needs rather
     // than assuming a Sapling-only spend implies a Sapling-only proof.
-    let mut prover_role = Prover::new(pczt);
+    let mut prover_role = Prover::new(pczt).map_err(|err| {
+        ZeckError::TransactionBuild(format!("validating the PCZT for proving: {err:?}"))
+    })?;
     if prover_role.requires_sapling_proofs() {
         prover_role = prover_role
             .create_sapling_proofs(crate::workspace::wallet_rng(), prover, prover)
@@ -316,51 +329,46 @@ where
     let needs_orchard = prover_role.requires_orchard_proof();
     let needs_ironwood = prover_role.requires_ironwood_proof();
 
-    // The Orchard and Ironwood bundles use different circuit versions, but
-    // `TransactionExtractor` verifies both against a single Orchard
-    // verifying key. A transaction carrying both would therefore need one
-    // key to verify two circuits, which is not possible — refuse rather
-    // than pick one and produce a transaction that fails verification for
-    // a reason the caller cannot see. A Sapling-only proposal should never
-    // produce both.
-    if needs_orchard && needs_ironwood {
-        return Err(ZeckError::TransactionBuild(
-            "this sweep produced both an Orchard and an Ironwood bundle, which the PCZT \
-             extractor cannot verify with a single verifying key"
-                .to_owned(),
-        ));
-    }
-
-    let circuit_version = if needs_ironwood {
-        Some(orchard::circuit::OrchardCircuitVersion::PostNu6_3)
-    } else if needs_orchard {
-        Some(orchard::circuit::OrchardCircuitVersion::FixedPostNu6_2)
-    } else {
-        None
-    };
-
-    if let Some(version) = circuit_version {
-        // Building this is expensive, so only when a bundle needs it.
-        let orchard_pk = orchard::circuit::ProvingKey::build(version);
-        prover_role = if needs_ironwood {
-            prover_role
-                .create_ironwood_proof(crate::workspace::wallet_rng(), &orchard_pk)
+    // The proving circuit is fixed by the branch and pool, including
+    // padded bundles. Let the extractor independently derive each verifying
+    // key from the PCZT rather than forcing one key on both bundles.
+    let branch = zcash_protocol::consensus::BranchId::for_height(
+        params,
+        proposal.min_target_height().into(),
+    );
+    for (pool, needed) in [
+        (orchard::ValuePool::Orchard, needs_orchard),
+        (orchard::ValuePool::Ironwood, needs_ironwood),
+    ] {
+        if !needed {
+            continue;
+        }
+        let version =
+            zcash_primitives::transaction::components::orchard::bundle_version_for_branch(
+                branch, pool,
+            )
+            .ok_or_else(|| {
+                ZeckError::TransactionBuild(format!("{pool:?} is unavailable in {branch:?}"))
+            })?;
+        let pk = orchard::circuit::ProvingKey::build(version.circuit_version());
+        prover_role = match pool {
+            orchard::ValuePool::Ironwood => prover_role
+                .create_ironwood_proof(crate::workspace::wallet_rng(), &pk)
                 .map_err(|err| {
                     ZeckError::TransactionBuild(format!("proving the Ironwood bundle: {err:?}"))
-                })?
-        } else {
-            prover_role
-                .create_orchard_proof(crate::workspace::wallet_rng(), &orchard_pk)
+                })?,
+            orchard::ValuePool::Orchard => prover_role
+                .create_orchard_proof(crate::workspace::wallet_rng(), &pk)
                 .map_err(|err| {
                     ZeckError::TransactionBuild(format!("proving the Orchard bundle: {err:?}"))
-                })?
+                })?,
         };
     }
     let pczt = prover_role.finish();
 
     // Count before `Signer::new` consumes the PCZT.
     let spend_count = pczt.sapling().spends().len();
-    let mut signer = Signer::new(pczt)
+    let mut signer = Signer::new(pczt, params.network_type())
         .map_err(|err| ZeckError::TransactionBuild(format!("preparing the signer: {err:?}")))?;
     for index in 0..spend_count {
         let ask = match spend_scopes.get(index) {
@@ -380,13 +388,8 @@ where
     }
     let pczt = signer.finish();
 
-    // Must match the circuit the proof above was made with.
-    let orchard_vk = orchard::circuit::VerifyingKey::build(
-        circuit_version.unwrap_or(orchard::circuit::OrchardCircuitVersion::FixedPostNu6_2),
-    );
     let tx = TransactionExtractor::new(pczt)
         .with_sapling(&spend_vk, &output_vk)
-        .with_orchard(&orchard_vk)
         .extract(crate::workspace::wallet_rng())
         .map_err(|err| {
             ZeckError::TransactionBuild(format!("extracting the signed transaction: {err:?}"))
@@ -394,16 +397,10 @@ where
 
     crate::nu7_limits::validate_transaction(params, proposal.min_target_height().into(), &tx)?;
 
-    // Second gate, on the fee the built transaction actually pays.
-    //
-    // `fee_paid` sums every bundle's value balance, so the ZIP-317 output
-    // padding that bills one Sapling output as `MIN_SHIELDED_OUTPUTS` is
-    // counted as it was built rather than as it was assumed — this is the
-    // trap `BundleType::num_outputs` exists to avoid, sidestepped entirely
-    // by measuring instead of predicting. Cross-checking it against the
-    // proposal mirrors `transparent_recovery`, which refuses to sign when
-    // its plan and the builder's `get_fee` disagree: two independent
-    // computations of one number, and a mismatch means one is wrong.
+    crate::nu7_limits::verify_wallet_payment(params, proposal.steps().first(), &tx)?;
+
+    // Before V7, fee_paid sums bundle value balances. V7 records the fee
+    // explicitly, so the separate output comparison above is essential.
     let actual_fee_zatoshis = transaction_fee_zatoshis(&tx)?;
     if actual_fee_zatoshis != planned_fee_zatoshis {
         return Err(ZeckError::Internal(format!(
@@ -436,6 +433,11 @@ pub(crate) fn enforce_cumulative_fee(
     }
 }
 
+/// Lowest conventional fee across the supported height schedules (ZIP 2009).
+/// Before opening the wallet we do not yet know the proposal target. The
+/// actual fee, including the older 10,000-zat floor, is checked before proving.
+const MIN_SHIELDED_SEND_FEE_ZATOSHIS: u64 = 2_000;
+
 /// Refuse a fee cap no Sapling sweep could ever satisfy.
 ///
 /// A ZIP-317 shielded send costs at least the conventional fee floor, so a
@@ -444,11 +446,11 @@ pub(crate) fn enforce_cumulative_fee(
 /// before a wallet database is opened or proving parameters are loaded.
 fn enforce_sapling_fee_floor(max_fee_zatoshis: Option<u64>) -> ZeckResult<()> {
     if let Some(max_fee_zatoshis) = max_fee_zatoshis {
-        if max_fee_zatoshis < crate::service::MIN_SHIELDED_SEND_FEE_ZATOSHIS {
+        if max_fee_zatoshis < MIN_SHIELDED_SEND_FEE_ZATOSHIS {
             return Err(ZeckError::MaxFeeExceeded(format!(
                 "a Sapling sweep cannot cost less than the ZIP 317 fee floor of {} zats, \
                  so the requested limit of {max_fee_zatoshis} zats can never be met",
-                crate::service::MIN_SHIELDED_SEND_FEE_ZATOSHIS
+                MIN_SHIELDED_SEND_FEE_ZATOSHIS
             )));
         }
     }
@@ -460,15 +462,15 @@ fn enforce_sapling_fee_floor(max_fee_zatoshis: Option<u64>) -> ZeckResult<()> {
 /// Read off the transaction rather than recomputed, so it cannot restate
 /// the planner's assumptions back at it.
 fn transaction_fee_zatoshis(tx: &Transaction) -> ZeckResult<u64> {
-    // `fee_paid` needs the value of every transparent input, which only the
-    // chain knows. This sweep spends Sapling notes exclusively, so there
-    // should be no transparent bundle at all; if one appears, the fee is
-    // unverifiable and the transaction must not be broadcast rather than be
-    // waved through on an assumed value.
-    if tx.transparent_bundle().is_some() {
+    // Transparent outputs can pay the recipient. All inputs must be Sapling
+    // notes, including when V7 provides an explicit fee.
+    if tx
+        .transparent_bundle()
+        .is_some_and(|bundle| bundle.input_count() != 0 || !bundle.vout().is_empty())
+    {
         return Err(ZeckError::Internal(
-            "the imported Sapling sweep produced a transparent bundle, whose fee cannot be \
-             verified without the values of the outputs it spends; refusing to broadcast"
+            "the imported Sapling sweep produced a transparent input or legacy output; refusing to \
+             broadcast"
                 .to_owned(),
         ));
     }
@@ -752,12 +754,7 @@ impl SaplingAccountRunner for RealSaplingAccountRunner<'_> {
         };
         let tx = match built {
             Ok(tx) => tx,
-            Err(err)
-                if self.planned.is_none()
-                    && crate::service::is_insufficient_funds_error(&err.to_string()) =>
-            {
-                return Ok(None)
-            }
+            Err(ZeckError::BelowDustThreshold(_)) if self.planned.is_none() => return Ok(None),
             Err(err) => return Err(err),
         };
         let mut raw = Vec::new();
@@ -1464,7 +1461,7 @@ mod fee_cap_tests {
 
         // One zatoshi under the ZIP-317 conventional floor: unsatisfiable by
         // any Sapling sweep, whatever the wallet holds.
-        let cap = crate::service::MIN_SHIELDED_SEND_FEE_ZATOSHIS - 1;
+        let cap = MIN_SHIELDED_SEND_FEE_ZATOSHIS - 1;
         let (outcome, result) =
             sweep_imported_wallet(&runtime, &keys, &destination, Some(cap)).await;
 
@@ -1508,11 +1505,9 @@ mod fee_cap_tests {
     #[test]
     fn a_cap_at_or_above_the_floor_is_not_refused_outright() {
         assert!(enforce_sapling_fee_floor(None).is_ok());
-        assert!(
-            enforce_sapling_fee_floor(Some(crate::service::MIN_SHIELDED_SEND_FEE_ZATOSHIS)).is_ok()
-        );
+        assert!(enforce_sapling_fee_floor(Some(MIN_SHIELDED_SEND_FEE_ZATOSHIS)).is_ok());
         assert!(matches!(
-            enforce_sapling_fee_floor(Some(crate::service::MIN_SHIELDED_SEND_FEE_ZATOSHIS - 1)),
+            enforce_sapling_fee_floor(Some(MIN_SHIELDED_SEND_FEE_ZATOSHIS - 1)),
             Err(ZeckError::MaxFeeExceeded(_))
         ));
     }

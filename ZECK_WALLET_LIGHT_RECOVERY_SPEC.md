@@ -295,7 +295,7 @@ The scan phase is the longest-running operation. Argos MUST provide:
 --destination <UNIFIED_ADDRESS>
 ```
 
-The destination MUST be a Zcash Unified Address (as defined in ZIP 316). The tool should validate that the address contains at least an Orchard receiver (preferred) or Sapling receiver.
+The destination MUST be a Zcash Unified Address (as defined in ZIP 316). The address must contain an Orchard or Sapling receiver, match the selected network and have no expiry metadata. Check the receiver against the intended inclusion height before signing any part of a sweep. From NU8, a Sapling payment or change output requires exclusively Sapling funding under ZIP 219. Transparent and other non-Sapling funding require an Orchard receiver for Ironwood. The transparent-only CLI also accepts a bare Sapling address before NU8.
 
 Recommended workflow: The user generates a fresh Unified Address in their target wallet (e.g., Zashi) and provides it to Argos.
 
@@ -303,17 +303,17 @@ Recommended workflow: The user generates a fresh Unified Address in their target
 
 For each account with a non-zero balance:
 
-1. **Shield transparent funds first:** If the account has transparent UTXOs, construct a shielding transaction sending them to the account's own Sapling or Orchard address. This is necessary because direct transparent-to-external-shielded may exceed ZIP 317 fee limits depending on the number of inputs.
+1. **Shield transparent funds first.** Use the SDK's shielding proposal for an HD account. From NU8 the final destination must be able to receive Ironwood before the user approves the shielding fee. Wait for mining, rescan and require a separate review for the final send.
 
-2. **Consolidate shielded funds:** If the account has both Sapling and Orchard notes, consolidate within the account as needed.
+2. **Plan shielded spends.** Include Sapling, Orchard and Ironwood notes. Check permitted output pools and account for padding when splitting large proposals.
 
 3. **Sweep to destination:** Construct a transaction sending the account's entire shielded balance to the destination Unified Address.
 
 Imported zcashd keys do not use that HD sequence:
 
 - Transparent-only wallets are queried and swept through the direct
-  `transparent_recovery` path because ZIP-316 provides no transparent-only
-  unified account to register.
+  `transparent_recovery` path. It pays Sapling before NU8 and Ironwood through
+  the Orchard receiver from NU8 onward.
 - A wallet with Sapling keys gets one imported account per key. Sapling notes
   are proposed, proved, and signed with the raw key through PCZT. Every
   imported Sapling account is attempted, and transparent UTXOs are swept as a
@@ -323,7 +323,7 @@ Imported zcashd keys do not use that HD sequence:
   combined with a seedless wallet file. Duplicate keys are removed.
 
 **Fee handling (ZIP 317):**
-- All transactions must comply with ZIP 317 fee rules.
+- Use the ZIP 317 fee rules in force at the target height. Requote across rule changes.
 - Fees are deducted from the swept amount.
 - If an account's balance is below the minimum fee threshold (dust), log a warning and skip.
 
@@ -497,7 +497,7 @@ supported-pool recovery can continue.
 - Wallet birthday height input (with a date-picker helper that estimates block height from a calendar date)
 - Number of accounts to scan (slider: 5–200, default 20, with "auto gap-limit" checkbox)
 - lightwalletd server URL (advanced, collapsed by default, with a dropdown of known-good servers)
-- Destination Unified Address input (validated: must parse as valid UA with Orchard or Sapling receiver)
+- Destination Unified Address input with receiver and expiry checks as specified in section 5.1
 - "Start Scan" button
 
 **Screen 4 — Scanning (long-running)**

@@ -24,8 +24,8 @@ use zcash_client_backend::{
         chain::{error::Error as ChainError, BlockCache, BlockSource},
         scanning::ScanRange,
         wallet::{input_selection::LockFilter, ConfirmationsPolicy},
-        Account as _, AccountBirthday, AccountPurpose, CoinbaseFilter, InputSource, WalletRead,
-        WalletWrite, Zip32Derivation,
+        Account as _, AccountBalance, AccountBirthday, AccountPurpose, CoinbaseFilter, InputSource,
+        WalletRead, WalletWrite, Zip32Derivation,
     },
     proto::{
         compact_formats::CompactBlock,
@@ -37,7 +37,9 @@ use zcash_client_backend::{
     sync,
 };
 use zcash_client_sqlite::{util::SystemClock, AccountUuid, WalletDb};
-use zcash_keys::encoding::AddressCodec;
+use zcash_keys::{
+    address::TransparentReceiver, encoding::AddressCodec, keys::transparent::AccountPrivKey,
+};
 use zcash_protocol::consensus::{BlockHeight, MAIN_NETWORK, TEST_NETWORK};
 use zcash_transparent::address::TransparentAddress;
 use zip32::{fingerprint::SeedFingerprint, AccountId};
@@ -56,7 +58,7 @@ use crate::{
     models::{
         in_sandblasting_zone, AccountBalancePreview, AddressScope, DerivedAccount, DiscoveryPool,
         GapExtension, LightwalletdProbe, RuntimeScanConfig, ScanDiscovery, ScanHandle, ScanPhase,
-        ScanProgress, ScanSummary, SleepEvent,
+        ScanProgress, ScanSummary, SkippedSweepAccount, SleepEvent,
     },
     workspace::{
         consensus_network, mark_session_completed, open_wallet_db, touch_session_last_run,
@@ -310,10 +312,10 @@ pub(crate) struct TrackedTransparentKey {
 }
 
 enum TransparentImportMode<'a> {
-    Legacy(&'a zcash_transparent::keys::AccountPrivKey),
+    Legacy(&'a AccountPrivKey),
     Standard,
     Range {
-        account: &'a zcash_transparent::keys::AccountPrivKey,
+        account: &'a AccountPrivKey,
         config: &'a crate::models::TransparentScanConfig,
     },
 }
@@ -1282,7 +1284,7 @@ async fn register_mixed_keys(
     let mut added_addresses = Vec::new();
     for &key_index in &selected_transparent {
         let key = &resolved[key_index];
-        if !existing.contains_key(&key.address) {
+        if !existing.contains_key(&TransparentReceiver::Legacy(key.address)) {
             let pubkey = secp256k1::PublicKey::from_secret_key(key.secret_key());
             wallet_db
                 .import_standalone_transparent_pubkey(anchor_id, pubkey)
@@ -1344,16 +1346,25 @@ async fn finish_scan(state: &SharedScanTaskState, workspace: &RecoveryWorkspace)
     {
         let mut guard = state.lock().await;
         guard.progress.phase = ScanPhase::Complete;
+        let excluded_pq_funds = guard
+            .progress
+            .summary
+            .take()
+            .map(|summary| summary.excluded_pq_funds)
+            .unwrap_or_default();
         guard.progress.summary = Some(ScanSummary {
             total_zatoshis,
             authoritative_balances: true,
-            note: if total_zatoshis > 0 {
-                "Compact-block recovery finished. Transparent, Sapling, and Orchard balances now come from the persisted wallet workspace and are ready for sweep planning."
+            note: if !excluded_pq_funds.is_empty() {
+                "Recovery totals exclude post-quantum transparent funds. Review the affected accounts and keep the source wallet.".to_owned()
+            } else if total_zatoshis > 0 {
+                "Compact-block recovery finished. Transparent, Sapling, Orchard, and Ironwood balances now come from the persisted wallet workspace and are ready for sweep planning."
                     .to_owned()
             } else {
                 "Compact-block recovery finished, but no spendable funds were found in the configured account and address ranges."
                     .to_owned()
             },
+            excluded_pq_funds,
             workspace_dir,
         });
         guard.progress.message = Some(
@@ -1882,7 +1893,7 @@ async fn import_accounts(
     network: crate::models::ZeckNetwork,
     seed: &[u8; 64],
     birthday: &AccountBirthday,
-    transparent_account: &zcash_transparent::keys::AccountPrivKey,
+    transparent_account: &AccountPrivKey,
     accounts: &[DerivedAccount],
     state: &SharedScanTaskState,
 ) -> ZeckResult<()> {
@@ -1936,19 +1947,11 @@ enum AccountPreparation {
 /// Make the workspace's wallet database hold every account in `accounts`,
 /// importing `accounts[new_from..]` when that is safe.
 ///
-/// Never imports into a database that has already scanned blocks. Doing so
-/// makes `zcash_client_sqlite`'s `add_account` rewind the scanned wallet to
-/// the birthday, and consecutive rewinds (one per account in a gap
-/// extension) can leave the Sapling and Orchard commitment tree checkpoints
-/// out of step, so a later import fails with "the Sapling note commitment
-/// tree retains checkpoints both above and below height ...". (Reproduced
-/// in tests only above the NU6.3 activation height, where commitment tree
-/// anchor retention is active; see
-/// `upstream_consecutive_import_into_a_scanned_wallet_reports_corruption`.)
-/// In that case a fresh database is built in memory with every account imported
-/// before any block is scanned, and transactionally copied into the live database.
-/// That costs nothing over the old path: each rewind already requeued the whole
-/// range from the birthday.
+/// Rebuild a scanned database with every account imported before scanning
+/// and transactionally copy it into the live database. Earlier SDKs could
+/// leave Sapling and Orchard checkpoints out of step after consecutive
+/// birthday rewinds. The NU8 SDK passes the direct-import regression test,
+/// but existing workspaces may have been interrupted on an older SDK.
 ///
 /// This also covers a resumed workspace whose earlier run died partway
 /// through such an extension: whatever accounts it holds, a scanned
@@ -2034,7 +2037,7 @@ async fn rebuild_wallet_db(
 /// standalone leg's reconstruction of those HD accounts.
 fn hd_transparent_import_mode<'a>(
     transparent_scan: Option<&'a crate::models::TransparentScanConfig>,
-    transparent_account: &'a zcash_transparent::keys::AccountPrivKey,
+    transparent_account: &'a AccountPrivKey,
 ) -> TransparentImportMode<'a> {
     match transparent_scan {
         Some(range) => TransparentImportMode::Range {
@@ -2185,7 +2188,8 @@ where
                             account.index
                         ))
                     })?;
-                if !existing_receivers.contains_key(&external_address) {
+                if !existing_receivers.contains_key(&TransparentReceiver::Legacy(external_address))
+                {
                     wallet_db
                         .import_standalone_transparent_pubkey(wallet_account_id, external_pubkey)
                         .map_err(|err| {
@@ -2195,7 +2199,8 @@ where
                             ))
                         })?;
                 }
-                if !existing_receivers.contains_key(&internal_address) {
+                if !existing_receivers.contains_key(&TransparentReceiver::Legacy(internal_address))
+                {
                     wallet_db
                         .import_standalone_transparent_pubkey(wallet_account_id, internal_pubkey)
                         .map_err(|err| {
@@ -2234,7 +2239,9 @@ where
                             ))
                         })?
                         .into_iter()
-                        .filter_map(|(address, metadata)| metadata.scope().map(|_| address))
+                        .filter_map(|(receiver, metadata)| {
+                            metadata.scope().and(receiver.legacy().copied())
+                        })
                         .collect(),
                     Vec::new(),
                 )
@@ -2253,7 +2260,9 @@ where
                     })?;
                 let mut receivers: Vec<_> = existing_receivers
                     .iter()
-                    .filter_map(|(address, metadata)| metadata.scope().map(|_| *address))
+                    .filter_map(|(receiver, metadata)| {
+                        metadata.scope().and(receiver.legacy().copied())
+                    })
                     .collect();
                 let mut coordinates = Vec::new();
                 let scopes: &[AddressScope] = if config.include_change {
@@ -2273,7 +2282,7 @@ where
                     for &scope in scopes {
                         let pubkey = legacy_transparent_pubkey(transparent_account, scope, index)?;
                         let address = TransparentAddress::from_pubkey(&pubkey);
-                        if !existing_receivers.contains_key(&address) {
+                        if !existing_receivers.contains_key(&TransparentReceiver::Legacy(address)) {
                             wallet_db
                                 .import_standalone_transparent_pubkey(wallet_account_id, pubkey)
                                 .map_err(|err| {
@@ -2304,7 +2313,9 @@ where
                         ))
                     })?
                     .into_iter()
-                    .filter_map(|(address, metadata)| metadata.scope().map(|_| address))
+                    .filter_map(|(receiver, metadata)| {
+                        metadata.scope().and(receiver.legacy().copied())
+                    })
                     .collect(),
                 Vec::new(),
             ),
@@ -2690,8 +2701,16 @@ pub(crate) async fn refresh_scan_progress(
         ));
     }
 
-    let target_height = (summary.chain_tip_height() + 1).into();
+    let target_height = BlockHeight::from_u32(
+        u32::from(summary.chain_tip_height())
+            .checked_add(1)
+            .ok_or_else(|| {
+                ZeckError::Wallet("wallet chain tip has no supported next block".to_owned())
+            })?,
+    )
+    .into();
     let mut account_rows = Vec::with_capacity(tracked_accounts.len());
+    let mut excluded_pq_funds = Vec::new();
     let mut total_zatoshis = 0u64;
     let mut seen_accounts = std::collections::HashSet::new();
     let mut seen_outpoints = std::collections::HashMap::new();
@@ -2703,23 +2722,6 @@ pub(crate) async fn refresh_scan_progress(
                 "one wallet account is tracked more than once".to_owned(),
             ));
         }
-        let balance = summary.account_balances().get(&tracked.wallet_account_id);
-        let sapling_zatoshis = balance
-            .map(|value| u64::from(value.sapling_balance().total()))
-            .unwrap_or(0);
-        let orchard_zatoshis = balance
-            .map(|value| u64::from(value.orchard_balance().total()))
-            .unwrap_or(0);
-        let transparent_zatoshis = balance
-            .map(|value| u64::from(value.unshielded_balance().total()))
-            .unwrap_or(0);
-        let total_account_zatoshis = balance.map(|value| u64::from(value.total())).unwrap_or(0);
-        total_zatoshis = total_zatoshis
-            .checked_add(total_account_zatoshis)
-            .ok_or_else(|| {
-                ZeckError::Internal("recovery total overflowed the supported range".to_owned())
-            })?;
-
         let mut transparent_utxo_count = 0usize;
         let mut standalone_balance = StandaloneTransparentBalance::default();
         for (address, standalone) in tracked
@@ -2735,7 +2737,7 @@ pub(crate) async fn refresh_scan_progress(
         {
             let outputs = wallet_db
                 .get_spendable_transparent_outputs(
-                    address,
+                    &TransparentReceiver::Legacy(*address),
                     target_height,
                     ConfirmationsPolicy::MIN,
                     CoinbaseFilter::AllTransparentOutputs,
@@ -2809,28 +2811,23 @@ pub(crate) async fn refresh_scan_progress(
                 ))
             })?;
 
-        account_rows.push(AccountBalancePreview {
-            account_index: tracked.derived.index,
-            sapling_address: tracked.derived.sapling_address.clone(),
-            unified_address: tracked.derived.unified_address.clone(),
-            transparent_receive_address: tracked.derived.transparent_receive_address.clone(),
-            transparent_change_address: tracked.derived.transparent_change_address.clone(),
-            transparent_utxo_count: u32::try_from(transparent_utxo_count).map_err(|_| {
-                ZeckError::Internal("transparent UTXO count overflowed u32".to_owned())
-            })?,
-            sapling_zatoshis,
-            orchard_zatoshis,
-            transparent_zatoshis,
-            total_zatoshis: total_account_zatoshis,
+        let balance = summary
+            .account_balances()
+            .get(&tracked.wallet_account_id)
+            .unwrap_or(&AccountBalance::ZERO);
+        let (row, excluded) = account_balance_preview(
+            &tracked.derived,
+            balance,
+            transparent_utxo_count,
             has_activity,
-            status: build_account_status(
-                sapling_zatoshis,
-                orchard_zatoshis,
-                transparent_zatoshis,
-                transparent_utxo_count,
-                has_activity,
-            ),
-        });
+        )?;
+        total_zatoshis = total_zatoshis
+            .checked_add(row.total_zatoshis)
+            .ok_or_else(|| {
+                ZeckError::Internal("recovery total overflowed the supported range".to_owned())
+            })?;
+        excluded_pq_funds.extend(excluded);
+        account_rows.push(row);
     }
 
     let mut guard = state.lock().await;
@@ -2849,6 +2846,7 @@ pub(crate) async fn refresh_scan_progress(
     guard.progress.synced_to_height = Some(u64::from(u32::from(summary.fully_scanned_height())));
     guard.progress.summary = Some(ScanSummary {
         total_zatoshis,
+        excluded_pq_funds,
         authoritative_balances: true,
         note: format!(
             "Wallet workspace synced through height {} and is tracking {} wallet account(s).",
@@ -2863,6 +2861,65 @@ pub(crate) async fn refresh_scan_progress(
     ));
 
     Ok(())
+}
+
+/// AccountBalance::total also includes post-quantum transparent outputs.
+/// Display them separately so discoveries and recovery totals stay consistent.
+fn account_balance_preview(
+    derived: &DerivedAccount,
+    balance: &AccountBalance,
+    transparent_utxo_count: usize,
+    has_activity: bool,
+) -> ZeckResult<(AccountBalancePreview, Option<SkippedSweepAccount>)> {
+    let sapling_zatoshis = u64::from(balance.sapling_balance().total());
+    let orchard_zatoshis = orchard_and_ironwood_zatoshis(balance);
+    let transparent_zatoshis = u64::from(balance.unshielded_balance().total());
+    let total_zatoshis = sapling_zatoshis + orchard_zatoshis + transparent_zatoshis;
+    // Balance::total excludes uneconomic outputs. Either kind must warn.
+    let pq = balance.pq_balance();
+    let pq_zatoshis = u64::from(pq.total()) + u64::from(pq.uneconomic_value());
+    let excluded = (pq_zatoshis > 0).then(|| SkippedSweepAccount {
+        account_index: derived.index,
+        gross_zatoshis: pq_zatoshis,
+        reason: "Argos cannot spend post-quantum transparent funds. Keep the source wallet."
+            .to_owned(),
+    });
+    let mut status = build_account_status(
+        sapling_zatoshis,
+        orchard_zatoshis,
+        transparent_zatoshis,
+        transparent_utxo_count,
+        has_activity,
+    );
+    if let Some(skip) = &excluded {
+        let warning = format!("Excluded {pq_zatoshis} zats. {}", skip.reason);
+        status = if total_zatoshis == 0 {
+            warning
+        } else {
+            format!("{status} {warning}")
+        };
+    }
+
+    Ok((
+        AccountBalancePreview {
+            transparent_utxo_count: u32::try_from(transparent_utxo_count).map_err(|_| {
+                ZeckError::Internal("transparent UTXO count overflowed u32".to_owned())
+            })?,
+            sapling_zatoshis,
+            orchard_zatoshis,
+            transparent_zatoshis,
+            total_zatoshis,
+            has_activity,
+            status,
+            ..build_account_preview(derived)
+        },
+        excluded,
+    ))
+}
+
+/// The account preview groups the two pools that use Orchard receivers.
+fn orchard_and_ironwood_zatoshis(balance: &AccountBalance) -> u64 {
+    u64::from(balance.orchard_balance().total()) + u64::from(balance.ironwood_balance().total())
 }
 
 /// Fast transparent-balance probe issued before the shielded compact-block
@@ -3031,7 +3088,7 @@ async fn run_transparent_quick_probe(
 async fn run_transparent_range_quick_probe(
     state: &SharedScanTaskState,
     client: &mut CompactTxStreamerClient<tonic::transport::Channel>,
-    account: &zcash_transparent::keys::AccountPrivKey,
+    account: &AccountPrivKey,
     range: &crate::models::TransparentScanConfig,
     network: crate::models::ZeckNetwork,
     chain_tip_height: u32,
@@ -3228,7 +3285,7 @@ fn build_account_status(
         parts.push(format!("Sapling {sapling_zatoshis} zats"));
     }
     if orchard_zatoshis > 0 {
-        parts.push(format!("Orchard {orchard_zatoshis} zats"));
+        parts.push(format!("Orchard + Ironwood {orchard_zatoshis} zats"));
     }
 
     format!("Found {}.", parts.join(", "))
@@ -3283,11 +3340,9 @@ fn trailing_gap_limit_reached(accounts: &[AccountBalancePreview], gap_limit: u32
         .all(|account| !account.has_activity)
 }
 
-/// Returns `true` if the wallet database contains any received notes (Sapling,
-/// Orchard, or transparent) for the given account, regardless of whether those
-/// notes have been spent.  This is the correct activity signal for gap-limit
-/// decisions: an account that received and fully spent its funds is still
-/// evidence that higher account indices may also be in use.
+/// Returns `true` if the wallet database contains any received notes or outputs
+/// for the given account, including spent ones. A fully spent account still
+/// counts as active when deciding whether to extend the gap window.
 fn account_has_note_activity(
     conn: &Connection,
     account_uuid: &AccountUuid,
@@ -3309,6 +3364,7 @@ fn account_has_note_activity(
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sapling_received_notes WHERE account_id = ?1)
              OR EXISTS(SELECT 1 FROM orchard_received_notes WHERE account_id = ?1)
+             OR EXISTS(SELECT 1 FROM ironwood_received_notes WHERE account_id = ?1)
              OR EXISTS(SELECT 1 FROM transparent_received_outputs WHERE account_id = ?1)",
         params![account_id],
         |row| row.get(0),
@@ -3325,6 +3381,10 @@ fn duplicate_wallet_output_ownership(conn: &Connection) -> Result<bool, rusqlite
              HAVING COUNT(*) > 1
          ) OR EXISTS(
              SELECT 1 FROM orchard_received_notes
+             GROUP BY transaction_id, action_index
+             HAVING COUNT(*) > 1
+         ) OR EXISTS(
+             SELECT 1 FROM ironwood_received_notes
              GROUP BY transaction_id, action_index
              HAVING COUNT(*) > 1
          ) OR EXISTS(
@@ -3355,15 +3415,27 @@ pub(crate) fn validate_wallet_output_identities(workspace: &RecoveryWorkspace) -
 }
 
 #[cfg(test)]
-#[test]
-fn duplicate_wallet_output_identity_is_rejected() {
+fn note_activity_test_db() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(
-        "CREATE TABLE sapling_received_notes (transaction_id INTEGER, output_index INTEGER, account_id INTEGER);
+        "CREATE TABLE accounts (id INTEGER PRIMARY KEY, uuid BLOB);
+         CREATE TABLE sapling_received_notes (transaction_id INTEGER, output_index INTEGER, account_id INTEGER);
          CREATE TABLE orchard_received_notes (transaction_id INTEGER, action_index INTEGER, account_id INTEGER);
-         CREATE TABLE transparent_received_outputs (transaction_id INTEGER, output_index INTEGER, account_id INTEGER);
-         INSERT INTO sapling_received_notes VALUES (1, 2, 11), (1, 2, 12);",
+         CREATE TABLE ironwood_received_notes (transaction_id INTEGER, action_index INTEGER, account_id INTEGER);
+         CREATE TABLE transparent_received_outputs (transaction_id INTEGER, output_index INTEGER, account_id INTEGER);",
     ).unwrap();
+    conn
+}
+
+#[cfg(test)]
+#[test]
+fn duplicate_wallet_output_identity_is_rejected() {
+    let conn = note_activity_test_db();
+    conn.execute(
+        "INSERT INTO sapling_received_notes VALUES (1, 2, 11), (1, 2, 12)",
+        [],
+    )
+    .unwrap();
     assert!(duplicate_wallet_output_ownership(&conn).unwrap());
     conn.execute_batch(
         "DELETE FROM sapling_received_notes;
@@ -3373,6 +3445,17 @@ fn duplicate_wallet_output_identity_is_rejected() {
     assert!(duplicate_wallet_output_ownership(&conn).unwrap());
     conn.execute_batch(
         "DELETE FROM orchard_received_notes;
+         INSERT INTO orchard_received_notes VALUES (3, 4, 11);
+         INSERT INTO ironwood_received_notes VALUES (3, 4, 12);",
+    )
+    .unwrap();
+    assert!(!duplicate_wallet_output_ownership(&conn).unwrap());
+    conn.execute("INSERT INTO ironwood_received_notes VALUES (3, 4, 13)", [])
+        .unwrap();
+    assert!(duplicate_wallet_output_ownership(&conn).unwrap());
+    conn.execute_batch(
+        "DELETE FROM orchard_received_notes;
+         DELETE FROM ironwood_received_notes;
                         INSERT INTO transparent_received_outputs VALUES (5, 6, 11), (5, 6, 12);",
     )
     .unwrap();
@@ -3393,7 +3476,7 @@ pub(crate) fn import_probe_account(
     network: crate::models::ZeckNetwork,
     seed: &[u8; 64],
     birthday: &AccountBirthday,
-    transparent_account: &zcash_transparent::keys::AccountPrivKey,
+    transparent_account: &AccountPrivKey,
 ) -> ZeckResult<()> {
     let seed_fingerprint = SeedFingerprint::from_seed(seed).ok_or_else(|| {
         ZeckError::Internal("mnemonic seed length is out of the ZIP 32 range".to_owned())
@@ -3432,7 +3515,7 @@ pub(crate) fn import_probe_account(
         .map_err(|err| ZeckError::Wallet(format!("loading probe transparent receivers: {err}")))?;
     let external_address = TransparentAddress::from_pubkey(&external_pubkey);
 
-    if !existing_receivers.contains_key(&external_address) {
+    if !existing_receivers.contains_key(&TransparentReceiver::Legacy(external_address)) {
         wallet_db
             .import_standalone_transparent_pubkey(wallet_account_id, external_pubkey)
             .map_err(|err| {
@@ -3473,9 +3556,10 @@ mod tests {
     use crate::key_source::SeedKeySource;
 
     use super::{
-        append_new_discoveries, build_account_status, describe_gap_extension,
-        highest_active_account_index, merge_account_previews, resolve_max_account_count,
-        trailing_gap_limit_reached,
+        account_has_note_activity, append_new_discoveries, build_account_status,
+        describe_gap_extension, highest_active_account_index, merge_account_previews,
+        note_activity_test_db, orchard_and_ironwood_zatoshis, resolve_max_account_count,
+        trailing_gap_limit_reached, AccountBalance, AccountUuid,
     };
     use crate::models::{
         AccountBalancePreview, DerivedAccount, DiscoveryPool, RuntimeScanConfig, ScanDiscovery,
@@ -3575,6 +3659,100 @@ mod tests {
         assert!(status.contains("Sapling"));
         assert!(status.contains("Orchard"));
         assert!(status.contains("transparent"));
+    }
+
+    /// Only public block heights are sent. Keys and the synthetic account
+    /// remain local, and the test has no transaction submission path.
+    #[tokio::test]
+    #[ignore = "reads three public Testnet compact blocks and the current tip over TLS"]
+    async fn nu8_testnet_compact_scan_across_activation() {
+        use super::{BlockCache, MemoryBlockCache};
+        use crate::{
+            lightwalletd::connect_lightwalletd_endpoints,
+            nu7::validated_tip_from_client,
+            workspace::{consensus_network, wallet_rng},
+            ZeckNetwork,
+        };
+        use zcash_client_backend::{
+            data_api::{chain::scan_cached_blocks, AccountBirthday, WalletRead, WalletWrite},
+            proto::service::{BlockId, BlockRange},
+        };
+        use zcash_client_sqlite::{util::SystemClock, wallet::init::init_wallet_db, WalletDb};
+        use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters};
+        let network = ZeckNetwork::Testnet;
+        let params = consensus_network(network);
+        let activation = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let id = |h: BlockHeight| BlockId {
+            height: h.into(),
+            hash: vec![],
+        };
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (tip, prior, blocks) =
+            tokio::time::timeout(std::time::Duration::from_secs(45), async {
+                let (mut client, _) =
+                    connect_lightwalletd_endpoints("https://testnet.zec.rocks:443", None)
+                        .await
+                        .unwrap();
+                let tip = validated_tip_from_client(&mut client, network)
+                    .await
+                    .unwrap();
+                let prior = client
+                    .get_tree_state(id(activation - 2))
+                    .await
+                    .unwrap()
+                    .into_inner()
+                    .to_chain_state()
+                    .unwrap();
+                let mut stream = client
+                    .get_block_range(BlockRange {
+                        start: Some(id(activation - 1)),
+                        end: Some(id(activation + 1)),
+                        pool_types: vec![],
+                    })
+                    .await
+                    .unwrap()
+                    .into_inner();
+                let mut blocks = Vec::new();
+                for height in [activation - 1, activation, activation + 1] {
+                    let block = stream.message().await.unwrap().unwrap();
+                    assert_eq!(block.height(), height);
+                    blocks.push(block);
+                }
+                assert!(stream.message().await.unwrap().is_none());
+                (tip, prior, blocks)
+            })
+            .await
+            .expect("Testnet read timed out");
+        assert!(BlockHeight::from_u32(tip) > activation);
+        let cache = MemoryBlockCache::new();
+        cache.insert(blocks).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = WalletDb::for_path(
+            dir.path().join("test.sqlite"),
+            params,
+            SystemClock,
+            wallet_rng(),
+        )
+        .unwrap();
+        init_wallet_db(&mut db, None).unwrap();
+        let birthday = AccountBirthday::from_parts(prior.clone(), None);
+        db.create_account(
+            "Testnet fixture",
+            &secrecy::SecretVec::new(vec![0x46; 64]),
+            &birthday,
+            None,
+        )
+        .unwrap();
+        db.update_chain_tip(activation + 1).unwrap();
+        scan_cached_blocks(&params, &cache, &mut db, activation - 1, &prior, 3).unwrap();
+        assert_eq!(
+            db.block_fully_scanned().unwrap().unwrap().block_height(),
+            activation + 1
+        );
+        eprintln!(
+            "Validated Testnet tip {tip} and scanned through {}",
+            activation + 1
+        );
     }
 
     #[test]
@@ -3855,6 +4033,118 @@ mod tests {
     }
 
     #[test]
+    fn pq_inputs_warn_without_hiding_supported_balances_or_creating_discoveries() {
+        use zcash_protocol::value::Zatoshis;
+        let mut mixed = AccountBalance::ZERO;
+        mixed
+            .with_pq_balance_mut(|pool| {
+                pool.add_pending_spendable_value(Zatoshis::const_from_u64(50_000))?;
+                pool.add_uneconomic_value(Zatoshis::const_from_u64(10))
+            })
+            .unwrap();
+        mixed
+            .with_unshielded_regular_balance_mut(|pool| {
+                pool.add_spendable_value(Zatoshis::const_from_u64(20_000))
+            })
+            .unwrap();
+        mixed
+            .with_sapling_balance_mut(|pool| {
+                pool.add_spendable_value(Zatoshis::const_from_u64(30_000))
+            })
+            .unwrap();
+        let (row, skip) =
+            super::account_balance_preview(&derived_account(2), &mixed, 1, true).unwrap();
+        assert_eq!(row.total_zatoshis, 50_000);
+        assert_eq!(row.transparent_zatoshis, 20_000);
+        assert!(row.status.contains("Sapling 30000"));
+        assert!(row.status.contains("Excluded 50010 zats"));
+        let skip = skip.unwrap();
+        assert_eq!((skip.account_index, skip.gross_zatoshis), (2, 50_010));
+        assert!(row.status.contains(&skip.reason));
+
+        let mut dust = AccountBalance::ZERO;
+        dust.with_pq_balance_mut(|pool| pool.add_uneconomic_value(Zatoshis::const_from_u64(1)))
+            .unwrap();
+        let (pq_only, skip) =
+            super::account_balance_preview(&derived_account(3), &dust, 0, true).unwrap();
+        assert_eq!(pq_only.total_zatoshis, 0);
+        assert_eq!(skip.unwrap().gross_zatoshis, 1);
+        assert!(pq_only.status.contains("post-quantum"));
+        assert!(!pq_only.status.contains("all funds spent"));
+
+        let mut other = AccountBalance::ZERO;
+        other
+            .with_ironwood_balance_mut(|pool| {
+                pool.add_spendable_value(Zatoshis::const_from_u64(40_000))
+            })
+            .unwrap();
+        let (supported, skip) =
+            super::account_balance_preview(&derived_account(4), &other, 0, true).unwrap();
+        assert!(skip.is_none());
+        let mut log = Vec::new();
+        append_new_discoveries(&mut log, &[row, pq_only, supported], 100);
+        assert_eq!(log.len(), 3);
+        assert_eq!(log.iter().map(|d| d.zatoshis).sum::<u64>(), 90_000);
+        assert!(!log.iter().any(|d| d.account_index == 3));
+    }
+
+    #[test]
+    fn ironwood_is_included_in_the_orchard_and_ironwood_discovery() {
+        use zcash_protocol::value::Zatoshis;
+
+        let mut balance = AccountBalance::ZERO;
+        balance
+            .with_ironwood_balance_mut(|pool| {
+                pool.add_spendable_value(Zatoshis::const_from_u64(12_000))
+            })
+            .unwrap();
+
+        let mut log = Vec::new();
+        let ironwood_only = account_with(0, 0, orchard_and_ironwood_zatoshis(&balance), 0);
+        assert_eq!(ironwood_only.orchard_zatoshis, 12_000);
+        append_new_discoveries(&mut log, &[ironwood_only], 100);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].pool, DiscoveryPool::Orchard);
+        assert_eq!(log[0].zatoshis, 12_000);
+
+        balance
+            .with_orchard_balance_mut(|pool| {
+                pool.add_spendable_value(Zatoshis::const_from_u64(13_000))
+            })
+            .unwrap();
+        let both_pools = orchard_and_ironwood_zatoshis(&balance);
+        assert_eq!(both_pools, 25_000);
+        assert_eq!(both_pools, u64::from(balance.total()));
+        append_new_discoveries(&mut log, &[account_with(0, 0, both_pools, 0)], 200);
+        assert_eq!(log.len(), 1);
+    }
+
+    #[test]
+    fn ironwood_note_history_keeps_a_zero_balance_account_active() {
+        let conn = note_activity_test_db();
+        let account_uuid = uuid::Uuid::from_u128(1);
+        let other_uuid = uuid::Uuid::from_u128(2);
+        conn.execute(
+            "INSERT INTO accounts VALUES (11, ?1), (12, ?2)",
+            rusqlite::params![account_uuid.as_bytes(), other_uuid.as_bytes()],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO ironwood_received_notes VALUES (3, 4, 11)", [])
+            .unwrap();
+
+        let active =
+            account_has_note_activity(&conn, &AccountUuid::from_uuid(account_uuid)).unwrap();
+        let inactive =
+            account_has_note_activity(&conn, &AccountUuid::from_uuid(other_uuid)).unwrap();
+        assert!(active);
+        assert!(!inactive);
+        assert!(!trailing_gap_limit_reached(
+            &[preview(0, active), preview(1, inactive)],
+            2
+        ));
+    }
+
+    #[test]
     fn second_call_with_same_funded_account_does_not_re_emit() {
         // First call discovers sapling. Second call (e.g. another refresh
         // tick) must not re-emit the same (account, pool) discovery.
@@ -4053,6 +4343,7 @@ mod tests {
             proto::compact_formats::{ChainMetadata, CompactBlock},
         };
         use zcash_client_sqlite::{util::SystemClock, WalletDb};
+        use zcash_keys::{address::TransparentReceiver, keys::transparent::AccountPrivKey};
         use zcash_primitives::block::BlockHash;
         use zcash_protocol::consensus::BlockHeight;
 
@@ -4576,9 +4867,8 @@ mod tests {
             let registered = db
                 .get_transparent_receivers(guard.tracked_accounts[0].wallet_account_id, true, true)
                 .unwrap();
-            assert!(registered
-                .contains_key(&guard.tracked_accounts[0].standalone_transparent_receivers[0]));
             let address = guard.tracked_accounts[0].standalone_transparent_receivers[0];
+            assert!(registered.contains_key(&TransparentReceiver::Legacy(address)));
             let account_id = guard.tracked_accounts[0].wallet_account_id;
             drop(guard);
             drop(db);
@@ -4903,7 +5193,7 @@ mod tests {
             let receivers = db
                 .get_transparent_receivers(imported.id(), true, true)
                 .unwrap();
-            assert!(!receivers.contains_key(&legacy_address));
+            assert!(!receivers.contains_key(&TransparentReceiver::Legacy(legacy_address)));
             assert_eq!(state.lock().await.tracked_accounts.len(), 1);
             assert_eq!(state.lock().await.tracked_accounts[0].derived.index, 511);
         }
@@ -5054,7 +5344,7 @@ mod tests {
                 assert!(db
                     .get_transparent_receivers(account_zero_id, true, true)
                     .unwrap()
-                    .contains_key(&expected_997));
+                    .contains_key(&TransparentReceiver::Legacy(expected_997)));
             }
         }
 
@@ -5549,7 +5839,7 @@ mod tests {
             workspace: RecoveryWorkspace,
             seed: secrecy::SecretVec<u8>,
             accounts: Vec<crate::models::DerivedAccount>,
-            transparent_account: zcash_transparent::keys::AccountPrivKey,
+            transparent_account: AccountPrivKey,
             state: crate::scan::SharedScanTaskState,
         }
 
@@ -5650,18 +5940,13 @@ mod tests {
             }
         }
 
-        /// Pins the upstream behaviour this module works around:
-        /// `zcash_client_sqlite`'s `add_account` rewinds a scanned wallet to
-        /// the new account's birthday, and the second consecutive rewind finds
-        /// the pools' commitment tree checkpoints out of step. This is the
-        /// exact error a user hit at the end of a mainnet gap extension.
-        ///
-        /// If a dependency bump makes this pass, upstream has fixed the bug;
-        /// the rebuild in `prepare_scan_accounts` stays correct regardless.
+        /// Older SDKs failed the second post-NU6.3 rewind with divergent
+        /// Sapling and Orchard checkpoints. Exercise the SDK directly here.
         #[tokio::test]
-        async fn upstream_consecutive_import_into_a_scanned_wallet_reports_corruption() {
+        async fn consecutive_imports_preserve_all_accounts_in_a_scanned_wallet() {
             let scanned = scanned_workspace().await;
-            let err = import_accounts(
+            assert!(scanned.wallet_db().block_max_scanned().unwrap().is_some());
+            import_accounts(
                 &scanned.workspace,
                 ZeckNetwork::Mainnet,
                 scanned.seed(),
@@ -5671,15 +5956,8 @@ mod tests {
                 &scanned.state,
             )
             .await
-            .expect_err(
-                "importing consecutive accounts into a scanned post-NU6.3 wallet is expected \
-                 to fail upstream; if it now succeeds, zcash_client_sqlite fixed it",
-            );
-            assert!(
-                err.to_string()
-                    .contains("retains checkpoints both above and below height"),
-                "unexpected failure: {err}"
-            );
+            .expect("consecutive imports should keep tree checkpoints aligned");
+            assert_holds_accounts(&scanned, 6);
         }
 
         /// The fix: a gap extension over a scanned database rebuilds it with

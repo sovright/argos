@@ -45,7 +45,16 @@ pub struct AddressInfo {
     pub has_orchard: bool,
     pub has_sapling: bool,
     pub has_transparent: bool,
+    #[serde(default)]
+    pub has_pq_p2sh: bool,
     pub destination_ok: bool,
+}
+
+impl AddressInfo {
+    /// ZIP 273 gives the Orchard receiver priority over PQ P2SH.
+    pub fn selects_pq_p2sh(&self) -> bool {
+        self.has_pq_p2sh && !self.has_orchard && !self.has_sapling
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -271,6 +280,7 @@ pub struct AccountBalancePreview {
     pub transparent_change_address: String,
     pub transparent_utxo_count: u32,
     pub sapling_zatoshis: u64,
+    /// Orchard and Ironwood combined for backwards-compatible reports.
     pub orchard_zatoshis: u64,
     pub transparent_zatoshis: u64,
     pub total_zatoshis: u64,
@@ -293,7 +303,12 @@ pub struct LightwalletdProbe {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanSummary {
+    /// Sum of supported balances only.
     pub total_zatoshis: u64,
+    /// PQ transparent inputs are outside recovery even if a different pool
+    /// on the same account can be swept. Carry these through review.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_pq_funds: Vec<SkippedSweepAccount>,
     pub authoritative_balances: bool,
     pub note: String,
     pub workspace_dir: String,
@@ -509,6 +524,9 @@ pub struct SkippedSweepAccount {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SweepProposal {
+    /// The external destination, even if this review only authorizes internal shielding.
+    #[serde(default)]
+    pub destination_is_pq_p2sh: bool,
     pub transactions: Vec<ProposedTx>,
     /// Set when this route can never send a donation, saying why — so a
     /// zero donation is not explained as a fee threshold it has nothing to
@@ -639,11 +657,8 @@ pub struct SweepOutcome {
     /// As on [`SweepProposal`].
     #[serde(default)]
     pub donation_note: Option<String>,
-    /// Accounts that held a balance but moved nothing because every spendable
-    /// note was below the ZIP-317 fee floor (only dust UTXOs, or funds outside
-    /// the shieldable receivers). The sweep skipped them and continued with the
-    /// other accounts rather than aborting; surfaced so a skip is visible to the
-    /// user, mirroring the dry-run proposal's `skipped_accounts`.
+    /// Balances left behind, including partial skips on accounts that also
+    /// contributed inputs. Each entry identifies the amount and reason.
     #[serde(default)]
     pub skipped_accounts: Vec<SkippedSweepAccount>,
     /// Total zatoshis *actually* placed in donation outputs and broadcast — the
