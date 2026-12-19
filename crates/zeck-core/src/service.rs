@@ -3002,7 +3002,11 @@ fn build_exact_sweep_proposal(
     );
     let mut transactions = Vec::new();
     let mut legs = Vec::new();
-    let mut skipped_accounts = Vec::new();
+    let mut skipped_accounts = progress
+        .summary
+        .as_ref()
+        .map(|summary| summary.excluded_pq_funds.clone())
+        .unwrap_or_default();
     let mut follow_up_review_required = false;
     let mut has_hd_leg = false;
     let mut direct_account_index = None;
@@ -3033,6 +3037,9 @@ fn build_exact_sweep_proposal(
                             "standalone transparent balance exceeds HD account balance".to_owned(),
                         )
                     })?;
+                // The standalone balance is reviewed separately below. Report
+                // only this HD leg if shielding is unavailable or too costly.
+                let mut shielding_skip = None;
                 if transparent > 0
                     && balance_covers_sweep_fee(transparent, network, scan_target_height(progress)?)
                 {
@@ -3077,16 +3084,9 @@ fn build_exact_sweep_proposal(
                             0
                         };
                         if checked_fee_total(net, row.orchard_zatoshis)? < minimum {
-                            skipped_accounts.push(SkippedSweepAccount {
-                                account_index: row.account_index,
-                                gross_zatoshis: gross,
-                                reason: format!(
-                                    "The post-quantum payment needs at least {minimum} zatoshis after shielding."
-                                ),
-                            });
-                            if !hd_has_shielded_balance(row)? {
-                                continue;
-                            }
+                            shielding_skip = Some(format!(
+                                "The post-quantum payment needs at least {minimum} zatoshis after shielding."
+                            ));
                         } else {
                             transactions.push(ProposedTx {
                                 kind: ProposedTxKind::ShieldTransparent,
@@ -3109,19 +3109,21 @@ fn build_exact_sweep_proposal(
                         }
                     }
                 }
+                if transparent > 0 {
+                    skipped_accounts.push(SkippedSweepAccount {
+                        account_index: row.account_index,
+                        gross_zatoshis: transparent,
+                        reason: shielding_skip.unwrap_or_else(|| {
+                            "No shieldable transparent UTXOs were available.".to_owned()
+                        }),
+                    });
+                }
                 if !hd_has_shielded_balance(row)? {
-                    if row.total_zatoshis > 0 {
-                        skipped_accounts.push(SkippedSweepAccount {
-                            account_index: row.account_index,
-                            gross_zatoshis: row.total_zatoshis,
-                            reason: "No spendable shielded notes or shieldable transparent UTXOs were available.".to_owned(),
-                        });
-                    }
                     continue;
                 }
                 let mut db =
                     open_wallet_db(workspace.wallet_db_path(), consensus_network(network))?;
-                if let Some((proposal, donation)) = propose_hd_send_max(
+                if let Some((bounded, donation)) = propose_hd_send_max(
                     &mut db,
                     network,
                     tracked.wallet_account_id,
@@ -3132,6 +3134,14 @@ fn build_exact_sweep_proposal(
                     request.donation_rate,
                     donation_memo.clone(),
                 )? {
+                    skipped_accounts.extend(bounded.skipped.into_iter().map(|batch| {
+                        SkippedSweepAccount {
+                            account_index: row.account_index,
+                            gross_zatoshis: batch.gross_zatoshis,
+                            reason: batch.reason,
+                        }
+                    }));
+                    let proposal = bounded.proposal;
                     let fee = proposal_fee_zatoshis(&proposal)?;
                     let net = proposal_payment_total(&proposal)?;
                     let gross = checked_fee_total(net, fee)?;
@@ -3144,7 +3154,7 @@ fn build_exact_sweep_proposal(
                         fee_zatoshis: fee,
                         net_zatoshis: net,
                         donation_zatoshis: donation,
-                        note: format!("Exact ZIP-317 send-max proposal; {} bounded transaction(s) recover all selected shielded notes.", proposal.steps().len()),
+                        note: format!("Exact ZIP-317 send-max proposal for {} bounded shielded transaction(s).", proposal.steps().len()),
                         memo: memo_text.clone(),
                     });
                     legs.push(ExactSweepLeg::HdSend {
@@ -3155,7 +3165,7 @@ fn build_exact_sweep_proposal(
                 } else {
                     skipped_accounts.push(SkippedSweepAccount {
                         account_index: row.account_index,
-                        gross_zatoshis: row.total_zatoshis,
+                        gross_zatoshis: checked_fee_total(row.sapling_zatoshis, row.orchard_zatoshis)?,
                         reason: "No selectable shielded value cleared the ZIP-317 fee and recipient minimum.".to_owned(),
                     });
                 }
@@ -3855,9 +3865,8 @@ async fn execute_sweep_for_session(
     let mut total_donation_zatoshis = 0u64;
     let mut follow_up_review_required = false;
     let mut results = Vec::new();
-    // Accounts that held a balance but moved nothing (all spendable value below
-    // the ZIP-317 fee floor). Collected so the completion screen can show the
-    // skip instead of it being silent.
+    // Include unsupported or uneconomic balances even when other funds on
+    // the same account were swept.
     let mut skipped_accounts: Vec<SkippedSweepAccount> = Vec::new();
 
     let preferred_endpoint = progress
@@ -4058,9 +4067,8 @@ fn apply_recorded_shield_follow_up(outcome: &mut SweepOutcome, quote: &[Proposed
 ///   records plus the error message, including an uncertain first submission.
 /// - Aborted before any submission (empty `results`) → propagate the `Err`.
 ///
-/// `skipped_accounts` records accounts that held a balance but moved nothing
-/// (every spendable note below the ZIP-317 fee floor); it rides along on the
-/// `Ok` outcomes so the UI can surface the skip.
+/// `skipped_accounts` records the individual balances left behind on a full
+/// or partial success so the UI can surface each skip.
 fn assemble_sweep_outcome(
     results: Vec<TxBroadcastResult>,
     skipped_accounts: Vec<SkippedSweepAccount>,
@@ -4401,12 +4409,7 @@ fn propose_hd_send_max(
     donation_address: &str,
     donation_rate: Option<f64>,
     donation_memo: Option<MemoBytes>,
-) -> ZeckResult<
-    Option<(
-        zcash_client_backend::proposal::Proposal<StandardFeeRule, ReceivedNoteId>,
-        u64,
-    )>,
-> {
+) -> ZeckResult<Option<(crate::nu7_limits::BoundedSendMax<ReceivedNoteId>, u64)>> {
     // Pass 1 — measure the full-account send-max proposal (build only, no broadcast).
     let max_proposal = match propose_send_max_transfer::<_, _, _, Infallible>(
         wallet_db,
@@ -4501,31 +4504,34 @@ fn propose_hd_send_max(
         donation_proposal_or_fallback(split_result, max_proposal, donation, account_index)
     };
 
-    let proposal = if donation_zatoshis == 0 {
-        match crate::nu7_limits::bound_send_max(&consensus_network(network), proposal) {
-            Err(ZeckError::BelowDustThreshold(_)) => return Ok(None),
-            result => result?,
-        }
-    } else {
-        // A successful split was already bounded before accepting the donation.
-        proposal
-    };
-    let donation_zatoshis = if donation_zatoshis > 0 {
-        proposal.steps().iter().try_fold(0u64, |sum, step| {
-            checked_fee_total(
-                sum,
-                step.transaction_request()
-                    .payments()
-                    .get(&0)
-                    .and_then(|payment| payment.amount())
-                    .map(u64::from)
-                    .unwrap_or(0),
-            )
-        })?
-    } else {
-        0
-    };
-    Ok(Some((proposal, donation_zatoshis)))
+    if donation_zatoshis == 0 {
+        return match crate::nu7_limits::bound_send_max_with_skips(
+            &consensus_network(network),
+            proposal,
+        ) {
+            Err(ZeckError::BelowDustThreshold(_)) => Ok(None),
+            result => Ok(Some((result?, 0))),
+        };
+    }
+    // A successful donation split was already bounded without skipping inputs.
+    let donation_zatoshis = proposal.steps().iter().try_fold(0u64, |sum, step| {
+        checked_fee_total(
+            sum,
+            step.transaction_request()
+                .payments()
+                .get(&0)
+                .and_then(|payment| payment.amount())
+                .map(u64::from)
+                .unwrap_or(0),
+        )
+    })?;
+    Ok(Some((
+        crate::nu7_limits::BoundedSendMax {
+            proposal,
+            skipped: Vec::new(),
+        },
+        donation_zatoshis,
+    )))
 }
 
 async fn execute_send_max_step(
@@ -5258,6 +5264,7 @@ mod tests {
         progress.synced_to_height = Some(100);
         progress.summary = Some(ScanSummary {
             total_zatoshis: 90_000,
+            excluded_pq_funds: Vec::new(),
             authoritative_balances: true,
             note: String::new(),
             workspace_dir: String::new(),

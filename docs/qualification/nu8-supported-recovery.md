@@ -1,6 +1,6 @@
 # NU8 recovery qualification
 
-**In progress as of 2026-12-16.** This branch upgrades recovery of existing
+**In progress as of 2026-12-19.** This branch upgrades recovery of existing
 legacy transparent, Sapling, Orchard and Ironwood funds. Release qualification
 still requires dependency review, a SQLite fix and mined recovery evidence.
 
@@ -25,7 +25,9 @@ are unchanged. A retry preserves signed bytes and refuses an obsolete branch.
   step. A subsequent send requires another review after mining and rescanning.
 - [ZIP 273](https://zips.z.cash/zip-0273) allows a Revision 2 Unified Address
   with only a PQ P2SH receiver. Argos sends a format 0 Bonsai output from NU8.
-  A paired Orchard receiver takes priority. A damaged Orchard receiver stops
+  A paired Orchard receiver takes priority. The SDK rejects a Sapling and
+  PQ P2SH pair. Direct recovery accepts a public receiver only if the same
+  address passes the public-payment review rule. A damaged Orchard receiver stops
   recovery. A PQ payment exposes the amount and receiver permanently. Reusing
   the receiver links payments across accounts or batches. The payment carries
   no memo. Argos checks the scheme, commitment, amount and V7 fee, including
@@ -37,8 +39,11 @@ are unchanged. A retry preserves signed bytes and refuses an obsolete branch.
   minimum fee and a relayable output. Final selection requires a fresh review.
 - Sapling-only spends may still pay Sapling. At NU8, Argos separates Sapling
   spends from other input pools even for full withdrawals because the builder
-  pads the Sapling bundle with outputs. A batch that cannot pay its own fee
-  stops proposal construction. Argos retains the existing ZIP 218 limits.
+  pads the Sapling bundle with outputs. For mixed HD inputs, the review
+  lists each separate batch that cannot cover its fee and recipient minimum.
+  Only payable batches contribute to the quoted send and fee totals. If a
+  donation prevents recovery, Argos retries the proposal without it. Argos
+  retains the existing ZIP 218 limits.
 - [ZIP 317](https://zips.z.cash/zip-0317) pricing uses the actual target height,
   padded bundles and version-specific input sizes. A 16-input direct V6 sweep
   costs 18,000 zatoshis just before NU8 and 17,000 at activation. The same
@@ -50,17 +55,25 @@ are unchanged. A retry preserves signed bytes and refuses an obsolete branch.
 - `orchard_zatoshis` reports Orchard plus Ironwood. The scanner checks both
   histories and distinguishes the two pools when checking output ownership.
   Recovery does not derive post-quantum transparent addresses or sign with
-  their keys. A balance in that pool reported by the SDK stops the scan.
-  A zero result cannot exclude undiscovered post-quantum funds.
+  their keys. When the SDK reports such funds, including uneconomic outputs,
+  each affected account warns about the excluded amount. Supported balances
+  remain recoverable, including on the same account. A zero result cannot
+  exclude undiscovered post-quantum funds.
 - Sprout remains unsupported. These sweeps are user-directed recoveries.
   They do not implement scheduled ZIP 318 migrations.
 
 ## Evidence and reproduction
 
 The local macOS run with Rust 1.91.1 passed the default build, formatting and
-strict Clippy. The all-feature workspace suite passed 1,157 tests with 41
-ignored. The live scan below ran separately. All 196 GUI interaction tests
+strict Clippy. The all-feature workspace suite passed 1,165 tests with 41
+ignored. The live scan below ran separately. All 197 GUI interaction tests
 passed. Chromium and WebKit each passed 26 layout checks.
+
+A SQLite regression scans a 3,000-zatoshi Sapling note and 1,000,000 zatoshis
+in Ironwood. Both payment forms skip just the Sapling note. The shielded
+quote pays 998,000 zatoshis and the public PQ quote pays 996,000. Other
+regressions cover the exact batch fee and relay thresholds, standalone
+transparent balances, and an unsupported PQ input on a recoverable account.
 
 Use Rust 1.91 with the checked-in lockfile. The default test suite is offline.
 The separate public Testnet check below is opt-in.
@@ -122,6 +135,9 @@ RUSTFLAGS='' CARGO_INCREMENTAL=0 cargo test --locked -p argos-core --lib \
    `zcash_script` and `zpq-blake2-160`). No new exemptions were added.
    Follow the [review policy](../../supply-chain/README.md) or move
    the entire stack to compatible reviewed releases and repeat qualification.
+   The newer wallet backend 0.26.0 checks transaction size and ZIP 218 limits
+   before returning a send-max proposal. A migration must preserve recovery
+   of oversized accounts that Argos currently splits after selection.
 2. Cargo-deny flags [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459.html)
    on the inherited `libsqlite3-sys 0.35.0`. The pinned SDK requires bundled
    `rusqlite 0.37`. Coordinate the wallet and SQLite upgrade to a patched

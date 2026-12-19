@@ -135,11 +135,13 @@ pub(crate) fn nu8_receiver(
     network: ZeckNetwork,
 ) -> ZeckResult<crate::transparent_recovery::TransparentRecipient> {
     use crate::transparent_recovery::TransparentRecipient;
-    let (_, ua) = validated_destination(destination, network)?;
+    let (info, ua) = validated_destination(destination, network)?;
     if let Some(address) = ua.orchard() {
         return Ok(TransparentRecipient::Ironwood(*address));
     }
-    let receiver = ua.pq_p2sh().copied().ok_or_else(|| {
+    // Never fall back to an unreviewed public payment. The SDK rejects
+    // Sapling + PQ today, but keep this gate tied to the review and memo rule.
+    let receiver = ua.pq_p2sh().filter(|_| info.selects_pq_p2sh()).copied().ok_or_else(|| {
         ZeckError::InvalidAddress(
             "use a Unified Address with an Orchard receiver for Ironwood or a post-quantum transparent receiver from NU8".to_owned(),
         )
@@ -341,6 +343,23 @@ mod tests {
                 _
             ))
         ));
+    }
+
+    #[test]
+    fn sapling_with_pq_is_rejected_before_review_or_direct_payment() {
+        // Revision 2 "tu" encoding of UA_ORCHARD_SAPLING's Sapling receiver
+        // and a Bonsai commitment of [0x5a; 32]. The SDK's safe constructor
+        // cannot produce this combination, so test the wire encoding.
+        let address = "tu10m4y78lvxdchuyng2eg8nura8j0p4ujnys200dz3tn3xjw5cjne9v4ch2ctg9j65jvxf6hrjug5697ag854zcenz6ka67vr7qt42lpxykdnh5s5we2s8n9u4868e25ey9y45tlf42shs9jlwqytl5cdh25gc94sr";
+        assert!(matches!(
+            unified::Address::decode(address),
+            Err(unified::ParseError::NotPermittedBesidePqP2sh(
+                unified::DataTypecode::Sapling
+            ))
+        ));
+        let network = ZeckNetwork::Mainnet;
+        assert!(validate_destination_address(address, network).is_err());
+        assert!(nu8_receiver(address, network).is_err());
     }
 
     #[test]

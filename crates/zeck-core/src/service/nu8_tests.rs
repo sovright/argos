@@ -19,7 +19,9 @@ use zcash_client_backend::{
         wallet::{create_proposed_transactions, SpendingKeys},
         Account, AccountBirthday, WalletRead, WalletWrite,
     },
-    proto::compact_formats::{ChainMetadata, CompactBlock, CompactSaplingOutput, CompactTx, TxOut},
+    proto::compact_formats::{
+        ChainMetadata, CompactBlock, CompactOrchardAction, CompactSaplingOutput, CompactTx, TxOut,
+    },
     wallet::OvkPolicy,
 };
 use zcash_client_sqlite::util::SystemClock;
@@ -86,6 +88,7 @@ impl BlockSource for FundingBlock {
 enum Funding {
     Transparent(u64),
     Sapling,
+    IronwoodWithSapling(u64),
 }
 
 struct FundedHdWallet {
@@ -162,7 +165,14 @@ impl FundedHdWallet {
             }
             Funding::Sapling => {
                 let recipient = spending_key.sapling().unwrap().default_address().1;
-                funding_tx.outputs = sapling_funding_outputs(recipient);
+                funding_tx.outputs = sapling_funding_outputs(recipient, FUNDED_ZATOSHIS);
+            }
+            Funding::IronwoodWithSapling(value) => {
+                let sapling = spending_key.sapling().unwrap().default_address().1;
+                funding_tx.outputs = sapling_funding_outputs(sapling, value);
+                let orchard = FullViewingKey::from(spending_key.orchard().unwrap())
+                    .address_at(0u32, Scope::External);
+                funding_tx.ironwood_actions = ironwood_funding_actions(orchard);
             }
         }
         let block = FundingBlock(CompactBlock {
@@ -171,6 +181,11 @@ impl FundedHdWallet {
             prev_hash: prev_hash.0.to_vec(),
             chain_metadata: Some(ChainMetadata {
                 sapling_commitment_tree_size: funding_tx.outputs.len().try_into().unwrap(),
+                ironwood_commitment_tree_size: funding_tx
+                    .ironwood_actions
+                    .len()
+                    .try_into()
+                    .unwrap(),
                 ..Default::default()
             }),
             vtx: vec![funding_tx],
@@ -205,6 +220,7 @@ impl FundedHdWallet {
         let expected = match funding {
             Funding::Transparent(value) => value,
             Funding::Sapling => FUNDED_ZATOSHIS,
+            Funding::IronwoodWithSapling(value) => FUNDED_ZATOSHIS + value,
         };
         assert_eq!(state.progress.accounts[0].total_zatoshis, expected);
         assert!(state.standalone_transparent_balances.is_empty());
@@ -237,7 +253,7 @@ impl FundedHdWallet {
 
 // The synthetic block carries the actual Sapling note ciphertext and commitments
 // required for the wallet scanner to find the note and build its witness.
-fn sapling_funding_outputs(recipient: PaymentAddress) -> Vec<CompactSaplingOutput> {
+fn sapling_funding_outputs(recipient: PaymentAddress, value: u64) -> Vec<CompactSaplingOutput> {
     let mut builder = Builder::new(
         Zip212Enforcement::On,
         BundleType::DEFAULT,
@@ -247,7 +263,7 @@ fn sapling_funding_outputs(recipient: PaymentAddress) -> Vec<CompactSaplingOutpu
         .add_output(
             None,
             recipient,
-            NoteValue::from_raw(FUNDED_ZATOSHIS),
+            NoteValue::from_raw(value),
             MemoBytes::empty().into_bytes(),
         )
         .unwrap();
@@ -261,6 +277,43 @@ fn sapling_funding_outputs(recipient: PaymentAddress) -> Vec<CompactSaplingOutpu
             cmu: output.cmu().to_bytes().to_vec(),
             ephemeral_key: output.ephemeral_key().as_ref().to_vec(),
             ciphertext: output.enc_ciphertext()[..COMPACT_NOTE_SIZE].to_vec(),
+        })
+        .collect()
+}
+
+fn ironwood_funding_actions(recipient: orchard::Address) -> Vec<CompactOrchardAction> {
+    let version = orchard::bundle::BundleVersion::ironwood_v3();
+    let mut builder = orchard::builder::Builder::new(
+        orchard::builder::BundleType::DEFAULT,
+        version,
+        version.default_flags(),
+        orchard::Anchor::empty_tree(),
+    )
+    .unwrap();
+    builder
+        .add_output(
+            None,
+            recipient,
+            orchard::value::NoteValue::from_raw(FUNDED_ZATOSHIS),
+            MemoBytes::empty().into_bytes(),
+        )
+        .unwrap();
+    let (bundle, _) = builder
+        .build_for_pczt(StdRng::from_seed([0x35; 32]))
+        .unwrap();
+    bundle
+        .actions()
+        .iter()
+        .map(|action| {
+            let encrypted = action.output().encrypted_note();
+            CompactOrchardAction {
+                nullifier: action.spend().nullifier().to_bytes().to_vec(),
+                cmx: action.output().cmx().to_bytes().to_vec(),
+                ephemeral_key: encrypted.epk_bytes.to_vec(),
+                ciphertext: encrypted.enc_ciphertext.0
+                    [..orchard::note_encryption::COMPACT_NOTE_SIZE]
+                    .to_vec(),
+            }
         })
         .collect()
 }
@@ -364,6 +417,29 @@ async fn pq_follow_up_must_clear_its_fee_and_relay_minimum_before_shielding() {
 }
 
 #[tokio::test]
+async fn excluded_pq_inputs_stay_visible_in_a_payable_hd_review() {
+    let mut wallet = FundedHdWallet::new(Funding::Sapling).await;
+    let excluded = crate::models::SkippedSweepAccount {
+        account_index: 0,
+        gross_zatoshis: 35_000,
+        reason: "Unsupported post-quantum transparent funds.".to_owned(),
+    };
+    wallet
+        .state
+        .progress
+        .summary
+        .as_mut()
+        .unwrap()
+        .excluded_pq_funds
+        .push(excluded.clone());
+    let quote = wallet.plan(pq_destination().0, None).unwrap().quote;
+    assert_eq!(quote.skipped_accounts, [excluded]);
+    assert_eq!(quote.transactions.len(), 1);
+    assert_eq!(quote.total_send_zatoshis, FUNDED_ZATOSHIS);
+    assert_eq!(quote.net_received_zatoshis, FUNDED_ZATOSHIS - 4_000);
+}
+
+#[tokio::test]
 async fn pq_dust_on_a_standalone_leg_does_not_hide_a_payable_hd_sweep() {
     let mut wallet = FundedHdWallet::new(Funding::Sapling).await;
     let row = &mut wallet.state.progress.accounts[0];
@@ -389,6 +465,62 @@ async fn pq_dust_on_a_standalone_leg_does_not_hide_a_payable_hd_sweep() {
 }
 
 #[tokio::test]
+async fn hd_skip_does_not_include_a_payable_standalone_balance() {
+    // Above the marginal fee, so SQLite includes it, but insufficient to shield.
+    let mut wallet = FundedHdWallet::new(Funding::Transparent(2_000)).await;
+    let row = &mut wallet.state.progress.accounts[0];
+    row.transparent_zatoshis += 100_000;
+    row.transparent_utxo_count += 1;
+    row.total_zatoshis += 100_000;
+    wallet.state.standalone_transparent_balances.insert(
+        0,
+        crate::scan::StandaloneTransparentBalance {
+            zatoshis: 100_000,
+            utxo_count: 1,
+        },
+    );
+    let plan = wallet.plan(pq_destination().0, None).unwrap();
+    assert_eq!(plan.direct_account_index, Some(0));
+    assert_eq!(plan.quote.total_send_zatoshis, 100_000);
+    assert_eq!(plan.quote.skipped_accounts.len(), 1);
+    assert_eq!(plan.quote.skipped_accounts[0].gross_zatoshis, 2_000);
+}
+
+#[tokio::test]
+async fn hd_review_skips_only_the_uneconomic_sapling_partition_at_nu8() {
+    let wallet = FundedHdWallet::new(Funding::IronwoodWithSapling(3_000)).await;
+    let orchard = FullViewingKey::from(&SpendingKey::from_bytes([0x29; 32]).unwrap())
+        .address_at(0u32, Scope::External);
+    let shielded = destination(
+        Receiver::Orchard(orchard.to_raw_address_bytes()),
+        Revision::R0,
+    );
+    for (recipient, fee) in [(shielded, 2_000), (pq_destination().0, 4_000)] {
+        let plan = wallet.plan(recipient, None).unwrap();
+        let [ExactSweepLeg::HdSend { proposal, .. }] = plan.legs.as_slice() else {
+            panic!("expected only the Ironwood withdrawal");
+        };
+        assert_eq!(
+            BlockHeight::from(proposal.min_target_height()),
+            wallet.activation
+        );
+        assert_eq!(proposal.steps().len(), 1);
+        let step = proposal.steps().first();
+        assert_eq!(step.input_count_in_pool(PoolType::IRONWOOD), 1);
+        assert!(!step.input_in_pool(PoolType::SAPLING));
+        let [skipped] = plan.quote.skipped_accounts.as_slice() else {
+            panic!("expected the skipped Sapling notes");
+        };
+        assert_eq!(skipped.account_index, 0);
+        assert_eq!(skipped.gross_zatoshis, 3_000);
+        assert!(skipped.reason.contains("Sapling"));
+        assert_eq!(plan.quote.total_send_zatoshis, FUNDED_ZATOSHIS);
+        assert_eq!(plan.quote.total_fee_zatoshis, fee);
+        assert_eq!(plan.quote.net_received_zatoshis, FUNDED_ZATOSHIS - fee);
+    }
+}
+
+#[tokio::test]
 async fn pq_hd_review_prices_the_recipient_and_shielded_donation_together() {
     let wallet = FundedHdWallet::new(Funding::Sapling).await;
     let params = consensus_network(NETWORK);
@@ -402,7 +534,7 @@ async fn pq_hd_review_prices_the_recipient_and_shielded_donation_together() {
     let recipient = zcash_address::ZcashAddress::try_from_encoded(&pq_destination().0).unwrap();
     // Supply a synthetic donation address directly. Production testnet
     // disables donations, so no global settings or real addresses are used.
-    let (proposal, donated) = super::propose_hd_send_max(
+    let (bounded, donated) = super::propose_hd_send_max(
         &mut db,
         NETWORK,
         wallet.state.tracked_accounts[0].wallet_account_id,
@@ -415,6 +547,8 @@ async fn pq_hd_review_prices_the_recipient_and_shielded_donation_together() {
     )
     .unwrap()
     .unwrap();
+    assert!(bounded.skipped.is_empty());
+    let proposal = bounded.proposal;
     assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
     assert_eq!(donated, 199_200);
     let step = proposal.steps().first();

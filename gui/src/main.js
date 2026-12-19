@@ -1642,8 +1642,11 @@ function scanCompletionSummary(progress) {
     return "Scan stopped before completion. Re-run with the same flags to resume.";
   }
   const funded = (progress.accounts || []).filter((a) => Number(a.total_zatoshis) > 0);
-  if (funded.length === 0) return "No funds were found across all scanned accounts.";
   const total = funded.reduce((sum, a) => sum + Number(a.total_zatoshis), 0);
+  if (progress.summary?.excluded_pq_funds?.length) {
+    return `Scan total ${fmt(total)}. The total excludes post-quantum transparent funds. Keep the source wallet.`;
+  }
+  if (funded.length === 0) return "No funds were found across all scanned accounts.";
   const noun = funded.length === 1 ? "account" : "accounts";
   return `Found ${fmt(total)} ${funded.length === 1 ? "on 1" : `across ${funded.length}`} ${noun}.`;
 }
@@ -2235,7 +2238,7 @@ function renderSweepProposal(proposal) {
     heading.style.margin = "6px 0 4px";
     heading.style.fontWeight = "700";
     heading.style.color = "var(--muted)";
-    heading.textContent = "Skipped accounts";
+    heading.textContent = "Skipped balances";
     skippedEl.appendChild(heading);
 
     const list = document.createElement("ul");
@@ -2602,9 +2605,7 @@ async function renderCompleteScreen(results, skipped, donated, donationRate, err
     container.appendChild(card);
   });
 
-  // Accounts that held a balance but moved nothing (every spendable note below
-  // the ZIP-317 fee floor). Surfaced so the skip is visible rather than silent,
-  // mirroring the dry-run proposal's skipped-accounts list.
+  // A single account can hold both swept and skipped balances.
   const skippedEl = $("complete-skipped");
   skippedEl.replaceChildren();
   if (Array.isArray(skipped) && skipped.length > 0) {
@@ -2612,8 +2613,7 @@ async function renderCompleteScreen(results, skipped, donated, donationRate, err
     heading.style.margin = "6px 0 4px";
     heading.style.fontWeight = "700";
     heading.style.color = "var(--muted)";
-    heading.textContent =
-      `${skipped.length} account${skipped.length > 1 ? "s" : ""} skipped — not swept (reasons below)`;
+    heading.textContent = "Skipped balances";
     skippedEl.appendChild(heading);
 
     const list = document.createElement("ul");
@@ -2702,7 +2702,7 @@ function buildReport(results, completionContext = null, guidance = null) {
       return line;
     }),
     "",
-    "Skipped accounts",
+    "Skipped balances",
     "────────────────",
     ...(skipped.length ? skipped.map((s) =>
       `Account ${s.account_index}: ${s.reason} (${fmt(s.gross_zatoshis)})`) : ["None"]),

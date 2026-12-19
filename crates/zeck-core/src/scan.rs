@@ -58,7 +58,7 @@ use crate::{
     models::{
         in_sandblasting_zone, AccountBalancePreview, AddressScope, DerivedAccount, DiscoveryPool,
         GapExtension, LightwalletdProbe, RuntimeScanConfig, ScanDiscovery, ScanHandle, ScanPhase,
-        ScanProgress, ScanSummary, SleepEvent,
+        ScanProgress, ScanSummary, SkippedSweepAccount, SleepEvent,
     },
     workspace::{
         consensus_network, mark_session_completed, open_wallet_db, touch_session_last_run,
@@ -1346,16 +1346,25 @@ async fn finish_scan(state: &SharedScanTaskState, workspace: &RecoveryWorkspace)
     {
         let mut guard = state.lock().await;
         guard.progress.phase = ScanPhase::Complete;
+        let excluded_pq_funds = guard
+            .progress
+            .summary
+            .take()
+            .map(|summary| summary.excluded_pq_funds)
+            .unwrap_or_default();
         guard.progress.summary = Some(ScanSummary {
             total_zatoshis,
             authoritative_balances: true,
-            note: if total_zatoshis > 0 {
+            note: if !excluded_pq_funds.is_empty() {
+                "Recovery totals exclude post-quantum transparent funds. Review the affected accounts and keep the source wallet.".to_owned()
+            } else if total_zatoshis > 0 {
                 "Compact-block recovery finished. Transparent, Sapling, Orchard, and Ironwood balances now come from the persisted wallet workspace and are ready for sweep planning."
                     .to_owned()
             } else {
                 "Compact-block recovery finished, but no spendable funds were found in the configured account and address ranges."
                     .to_owned()
             },
+            excluded_pq_funds,
             workspace_dir,
         });
         guard.progress.message = Some(
@@ -2701,6 +2710,7 @@ pub(crate) async fn refresh_scan_progress(
     )
     .into();
     let mut account_rows = Vec::with_capacity(tracked_accounts.len());
+    let mut excluded_pq_funds = Vec::new();
     let mut total_zatoshis = 0u64;
     let mut seen_accounts = std::collections::HashSet::new();
     let mut seen_outpoints = std::collections::HashMap::new();
@@ -2712,30 +2722,6 @@ pub(crate) async fn refresh_scan_progress(
                 "one wallet account is tracked more than once".to_owned(),
             ));
         }
-        let balance = summary.account_balances().get(&tracked.wallet_account_id);
-        if balance.is_some_and(|value| {
-            u64::from(value.pq_balance().total()) > 0
-                || u64::from(value.pq_balance().uneconomic_value()) > 0
-        }) {
-            return Err(ZeckError::Wallet(format!(
-                "Account {} holds post-quantum transparent funds, which Argos cannot recover.",
-                tracked.derived.index
-            )));
-        }
-        let sapling_zatoshis = balance
-            .map(|value| u64::from(value.sapling_balance().total()))
-            .unwrap_or(0);
-        let orchard_zatoshis = balance.map(orchard_and_ironwood_zatoshis).unwrap_or(0);
-        let transparent_zatoshis = balance
-            .map(|value| u64::from(value.unshielded_balance().total()))
-            .unwrap_or(0);
-        let total_account_zatoshis = balance.map(|value| u64::from(value.total())).unwrap_or(0);
-        total_zatoshis = total_zatoshis
-            .checked_add(total_account_zatoshis)
-            .ok_or_else(|| {
-                ZeckError::Internal("recovery total overflowed the supported range".to_owned())
-            })?;
-
         let mut transparent_utxo_count = 0usize;
         let mut standalone_balance = StandaloneTransparentBalance::default();
         for (address, standalone) in tracked
@@ -2825,28 +2811,23 @@ pub(crate) async fn refresh_scan_progress(
                 ))
             })?;
 
-        account_rows.push(AccountBalancePreview {
-            account_index: tracked.derived.index,
-            sapling_address: tracked.derived.sapling_address.clone(),
-            unified_address: tracked.derived.unified_address.clone(),
-            transparent_receive_address: tracked.derived.transparent_receive_address.clone(),
-            transparent_change_address: tracked.derived.transparent_change_address.clone(),
-            transparent_utxo_count: u32::try_from(transparent_utxo_count).map_err(|_| {
-                ZeckError::Internal("transparent UTXO count overflowed u32".to_owned())
-            })?,
-            sapling_zatoshis,
-            orchard_zatoshis,
-            transparent_zatoshis,
-            total_zatoshis: total_account_zatoshis,
+        let balance = summary
+            .account_balances()
+            .get(&tracked.wallet_account_id)
+            .unwrap_or(&AccountBalance::ZERO);
+        let (row, excluded) = account_balance_preview(
+            &tracked.derived,
+            balance,
+            transparent_utxo_count,
             has_activity,
-            status: build_account_status(
-                sapling_zatoshis,
-                orchard_zatoshis,
-                transparent_zatoshis,
-                transparent_utxo_count,
-                has_activity,
-            ),
-        });
+        )?;
+        total_zatoshis = total_zatoshis
+            .checked_add(row.total_zatoshis)
+            .ok_or_else(|| {
+                ZeckError::Internal("recovery total overflowed the supported range".to_owned())
+            })?;
+        excluded_pq_funds.extend(excluded);
+        account_rows.push(row);
     }
 
     let mut guard = state.lock().await;
@@ -2865,6 +2846,7 @@ pub(crate) async fn refresh_scan_progress(
     guard.progress.synced_to_height = Some(u64::from(u32::from(summary.fully_scanned_height())));
     guard.progress.summary = Some(ScanSummary {
         total_zatoshis,
+        excluded_pq_funds,
         authoritative_balances: true,
         note: format!(
             "Wallet workspace synced through height {} and is tracking {} wallet account(s).",
@@ -2879,6 +2861,60 @@ pub(crate) async fn refresh_scan_progress(
     ));
 
     Ok(())
+}
+
+/// AccountBalance::total also includes post-quantum transparent outputs.
+/// Display them separately so discoveries and recovery totals stay consistent.
+fn account_balance_preview(
+    derived: &DerivedAccount,
+    balance: &AccountBalance,
+    transparent_utxo_count: usize,
+    has_activity: bool,
+) -> ZeckResult<(AccountBalancePreview, Option<SkippedSweepAccount>)> {
+    let sapling_zatoshis = u64::from(balance.sapling_balance().total());
+    let orchard_zatoshis = orchard_and_ironwood_zatoshis(balance);
+    let transparent_zatoshis = u64::from(balance.unshielded_balance().total());
+    let total_zatoshis = sapling_zatoshis + orchard_zatoshis + transparent_zatoshis;
+    // Balance::total excludes uneconomic outputs. Either kind must warn.
+    let pq = balance.pq_balance();
+    let pq_zatoshis = u64::from(pq.total()) + u64::from(pq.uneconomic_value());
+    let excluded = (pq_zatoshis > 0).then(|| SkippedSweepAccount {
+        account_index: derived.index,
+        gross_zatoshis: pq_zatoshis,
+        reason: "Argos cannot spend post-quantum transparent funds. Keep the source wallet."
+            .to_owned(),
+    });
+    let mut status = build_account_status(
+        sapling_zatoshis,
+        orchard_zatoshis,
+        transparent_zatoshis,
+        transparent_utxo_count,
+        has_activity,
+    );
+    if let Some(skip) = &excluded {
+        let warning = format!("Excluded {pq_zatoshis} zats. {}", skip.reason);
+        status = if total_zatoshis == 0 {
+            warning
+        } else {
+            format!("{status} {warning}")
+        };
+    }
+
+    Ok((
+        AccountBalancePreview {
+            transparent_utxo_count: u32::try_from(transparent_utxo_count).map_err(|_| {
+                ZeckError::Internal("transparent UTXO count overflowed u32".to_owned())
+            })?,
+            sapling_zatoshis,
+            orchard_zatoshis,
+            transparent_zatoshis,
+            total_zatoshis,
+            has_activity,
+            status,
+            ..build_account_preview(derived)
+        },
+        excluded,
+    ))
 }
 
 /// The account preview groups the two pools that use Orchard receivers.
@@ -3994,6 +4030,62 @@ mod tests {
         let snapshot = vec![empty_account(0), empty_account(1)];
         append_new_discoveries(&mut log, &snapshot, 100);
         assert!(log.is_empty());
+    }
+
+    #[test]
+    fn pq_inputs_warn_without_hiding_supported_balances_or_creating_discoveries() {
+        use zcash_protocol::value::Zatoshis;
+        let mut mixed = AccountBalance::ZERO;
+        mixed
+            .with_pq_balance_mut(|pool| {
+                pool.add_pending_spendable_value(Zatoshis::const_from_u64(50_000))?;
+                pool.add_uneconomic_value(Zatoshis::const_from_u64(10))
+            })
+            .unwrap();
+        mixed
+            .with_unshielded_regular_balance_mut(|pool| {
+                pool.add_spendable_value(Zatoshis::const_from_u64(20_000))
+            })
+            .unwrap();
+        mixed
+            .with_sapling_balance_mut(|pool| {
+                pool.add_spendable_value(Zatoshis::const_from_u64(30_000))
+            })
+            .unwrap();
+        let (row, skip) =
+            super::account_balance_preview(&derived_account(2), &mixed, 1, true).unwrap();
+        assert_eq!(row.total_zatoshis, 50_000);
+        assert_eq!(row.transparent_zatoshis, 20_000);
+        assert!(row.status.contains("Sapling 30000"));
+        assert!(row.status.contains("Excluded 50010 zats"));
+        let skip = skip.unwrap();
+        assert_eq!((skip.account_index, skip.gross_zatoshis), (2, 50_010));
+        assert!(row.status.contains(&skip.reason));
+
+        let mut dust = AccountBalance::ZERO;
+        dust.with_pq_balance_mut(|pool| pool.add_uneconomic_value(Zatoshis::const_from_u64(1)))
+            .unwrap();
+        let (pq_only, skip) =
+            super::account_balance_preview(&derived_account(3), &dust, 0, true).unwrap();
+        assert_eq!(pq_only.total_zatoshis, 0);
+        assert_eq!(skip.unwrap().gross_zatoshis, 1);
+        assert!(pq_only.status.contains("post-quantum"));
+        assert!(!pq_only.status.contains("all funds spent"));
+
+        let mut other = AccountBalance::ZERO;
+        other
+            .with_ironwood_balance_mut(|pool| {
+                pool.add_spendable_value(Zatoshis::const_from_u64(40_000))
+            })
+            .unwrap();
+        let (supported, skip) =
+            super::account_balance_preview(&derived_account(4), &other, 0, true).unwrap();
+        assert!(skip.is_none());
+        let mut log = Vec::new();
+        append_new_discoveries(&mut log, &[row, pq_only, supported], 100);
+        assert_eq!(log.len(), 3);
+        assert_eq!(log.iter().map(|d| d.zatoshis).sum::<u64>(), 90_000);
+        assert!(!log.iter().any(|d| d.account_index == 3));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! ZIP 218 transaction limits, ZIP 219 Sapling rules and lossless recovery batching.
+//! ZIP 218 transaction limits, ZIP 219 Sapling rules and recovery batching.
 //!
 //! The consensus limits apply to blocks; a transaction must fit by itself.
 //! Counts include builder padding, and transparent inputs do not consume this budget.
@@ -459,15 +459,39 @@ fn balanced_batches<N: Clone>(
     Ok(batches)
 }
 
-/// Split a send-max proposal into disjoint, independently spendable transactions.
-/// Every selected note is retained. The quoted fee is the sum of all batch fees.
-/// NU7 limits padded counts. NU8 also separates padded Sapling spends.
-/// Send-max has no change; an optional donation is apportioned from the reduced
-/// net amount after the additional transaction fees, preserving its fraction.
+pub(crate) struct SkippedBatch {
+    pub gross_zatoshis: u64,
+    pub reason: String,
+}
+
+pub(crate) struct BoundedSendMax<N> {
+    pub proposal: Proposal<StandardFeeRule, N>,
+    pub skipped: Vec<SkippedBatch>,
+}
+
+/// Require every selected input for imported Sapling and donation proposals.
+/// If adding a donation makes any batch uneconomic, the HD planner retries
+/// without it before deciding which funds can be recovered.
 pub(crate) fn bound_send_max<P: Parameters, N: Clone>(
     params: &P,
     proposal: Proposal<StandardFeeRule, N>,
 ) -> ZeckResult<Proposal<StandardFeeRule, N>> {
+    let bounded = bound_send_max_with_skips(params, proposal)?;
+    if let Some(skipped) = bounded.skipped.into_iter().next() {
+        return Err(ZeckError::BelowDustThreshold(skipped.reason));
+    }
+    Ok(bounded.proposal)
+}
+
+/// Split a send-max proposal into disjoint, independently spendable transactions.
+/// NU7 limits padded counts. NU8 also separates padded Sapling spends. Report
+/// any unaffordable batch in that split without discarding the other batches.
+/// Send-max has no change; an optional donation is apportioned from the reduced
+/// net amount after the additional transaction fees, preserving its fraction.
+pub(crate) fn bound_send_max_with_skips<P: Parameters, N: Clone>(
+    params: &P,
+    proposal: Proposal<StandardFeeRule, N>,
+) -> ZeckResult<BoundedSendMax<N>> {
     let height = BlockHeight::from(proposal.min_target_height());
     // Splitting can drop zero-valued change or separate inputs by pool. It
     // must never turn a forbidden ZIP 219 proposal into an accepted sweep.
@@ -475,8 +499,9 @@ pub(crate) fn bound_send_max<P: Parameters, N: Clone>(
     validate_zip219(params, &proposal)?;
     let separate_sapling =
         params.is_nu_active(NetworkUpgrade::Nu8, height) && mixes_sapling_spends(&proposal);
+    let mut skipped = Vec::new();
     if !separate_sapling && validate_zip218(params, &proposal).is_ok() {
-        return Ok(proposal);
+        return Ok(BoundedSendMax { proposal, skipped });
     }
     let original = proposal.steps().first();
     // An exactly balanced donation split still carries a zero-valued change
@@ -540,7 +565,12 @@ pub(crate) fn bound_send_max<P: Parameters, N: Clone>(
             let net = gross
                 .checked_sub(u64::from(fee))
                 .filter(|n| *n > 0)
-                .ok_or_else(|| build_error("recovery batch does not cover its ZIP 317 fee"))?;
+                .ok_or_else(|| {
+                    ZeckError::BelowDustThreshold(format!(
+                        "no funds would remain after the {}-zat ZIP 317 fee",
+                        u64::from(fee)
+                    ))
+                })?;
             let mut remaining = net;
             let mut batch_payments = Vec::new();
             for (i, payment) in payments.iter().enumerate() {
@@ -588,18 +618,44 @@ pub(crate) fn bound_send_max<P: Parameters, N: Clone>(
             count,
             candidate.output_in_pool(PoolType::TRANSPARENT),
         )?;
-        steps.push(make_step(fee)?);
+        // Recheck the relay minimum on the actual recipient amount after
+        // pricing this batch. Only economic shortfalls are skippable.
+        match make_step(fee).and_then(|step| {
+            planned_pq_output(params, &step)?;
+            Ok(step)
+        }) {
+            Ok(step) => steps.push(step),
+            Err(ZeckError::BelowDustThreshold(reason)) if separate_sapling => {
+                let pool = if candidate.input_in_pool(PoolType::SAPLING) {
+                    "Sapling"
+                } else {
+                    "Orchard/Ironwood"
+                };
+                skipped.push(SkippedBatch {
+                    gross_zatoshis: gross,
+                    reason: format!("Skipped a separate {pool} batch because {reason}."),
+                });
+            }
+            Err(err) => return Err(err),
+        }
     }
     let bounded = Proposal::multi_step(
         *proposal.fee_rule(),
         proposal.min_target_height(),
         proposal.confirmations_policy(),
-        NonEmpty::from_vec(steps).expect("selected notes"),
+        NonEmpty::from_vec(steps).ok_or_else(|| {
+            ZeckError::BelowDustThreshold(
+                "No separate recovery batch clears its fee and recipient minimum.".to_owned(),
+            )
+        })?,
     )
     .map_err(build_error)?
     .with_proposed_version(proposal.proposed_version());
     validate_proposal(params, &bounded)?;
-    Ok(bounded)
+    Ok(BoundedSendMax {
+        proposal: bounded,
+        skipped,
+    })
 }
 
 #[cfg(test)]
@@ -696,6 +752,14 @@ mod tests {
         pool_counts: [usize; 3],
         height: BlockHeight,
     ) -> Proposal<StandardFeeRule, u32> {
+        multi_pool_values(pool_counts, [100_000; 3], height)
+    }
+
+    fn multi_pool_values(
+        pool_counts: [usize; 3],
+        values: [u64; 3],
+        height: BlockHeight,
+    ) -> Proposal<StandardFeeRule, u32> {
         use orchard::{
             keys::{FullViewingKey, SpendingKey},
             note::{NoteVersion, RandomSeed, Rho},
@@ -733,7 +797,7 @@ mod tests {
                 let note = if pool_index == 0 {
                     Note::Sapling(sapling_crypto::Note::from_parts(
                         sapling_address,
-                        sapling_crypto::value::NoteValue::from_raw(100_000),
+                        sapling_crypto::value::NoteValue::from_raw(values[pool_index]),
                         sapling_crypto::Rseed::AfterZip212(seed),
                     ))
                 } else {
@@ -749,7 +813,7 @@ mod tests {
                             let rseed = RandomSeed::from_bytes(seed, &rho).into_option()?;
                             orchard::Note::from_parts(
                                 orchard_address,
-                                orchard::value::NoteValue::from_raw(100_000),
+                                orchard::value::NoteValue::from_raw(values[pool_index]),
                                 rho,
                                 rseed,
                                 version,
@@ -776,7 +840,10 @@ mod tests {
         let orchard_actions = if orchard == 0 { 0 } else { orchard.max(2) };
         let fee = u64::from(marginal_fee(&params, height))
             * (sapling_actions + orchard_actions + ironwood.max(2)) as u64;
-        let gross = notes.len() as u64 * 100_000;
+        let gross = notes
+            .iter()
+            .map(|n| u64::from(n.note().value()))
+            .sum::<u64>();
         let request = zip321::TransactionRequest::new(vec![zip321::Payment::new(
             recipient,
             Some(Zatoshis::from_u64(gross - fee).unwrap()),
@@ -1124,6 +1191,105 @@ mod tests {
         }
         let before = multi_pool_proposal([1, 1, 1], height - 1);
         assert_eq!(bound_send_max(&params, before).unwrap().steps().len(), 1);
+    }
+
+    #[test]
+    fn nu8_uneconomic_sapling_does_not_block_orchard_or_ironwood() {
+        let params = zcash_protocol::consensus::MAIN_NETWORK;
+        let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        for pools in [[1, 1, 0], [1, 0, 1]] {
+            for value in [3_000, 4_000, 4_001] {
+                let original = multi_pool_values(pools, [value, 100_000, 100_000], height);
+                let bounded = bound_send_max_with_skips(&params, original).unwrap();
+                let recovered = &bounded.proposal;
+                validate_proposal(&params, recovered).unwrap();
+                if value > 4_000 {
+                    assert!(bounded.skipped.is_empty());
+                    assert_eq!(recovered.steps().len(), 2);
+                    continue;
+                }
+                assert_eq!(bounded.skipped.len(), 1);
+                assert_eq!(bounded.skipped[0].gross_zatoshis, value);
+                assert!(bounded.skipped[0].reason.contains("Sapling"));
+                assert_eq!(recovered.steps().len(), 1);
+                let step = recovered.steps().first();
+                assert!(!step.input_in_pool(PoolType::SAPLING));
+                let inputs = step.shielded_inputs().unwrap().notes();
+                assert_eq!(inputs.len(), 1);
+                assert_eq!(*inputs.first().internal_note_id(), 1);
+                let fee = if pools[1] > 0 { 4_000 } else { 2_000 };
+                assert_eq!(
+                    crate::service::proposal_fee_zatoshis(recovered).unwrap(),
+                    fee
+                );
+                assert_eq!(
+                    step.transaction_request().payments()[&0]
+                        .amount()
+                        .unwrap()
+                        .into_u64(),
+                    100_000 - fee
+                );
+            }
+        }
+        // The combined proposal can afford 6,000 zats, but neither separate
+        // batch can pay its 4,000-zat fee. Skip the account, never panic.
+        let original = multi_pool_values([1, 1, 0], [3_500; 3], height);
+        assert!(matches!(
+            bound_send_max_with_skips(&params, original),
+            Err(ZeckError::BelowDustThreshold(_))
+        ));
+    }
+
+    #[test]
+    fn nu8_mixed_pq_batches_check_dust_and_retry_without_donation() {
+        let params = zcash_protocol::consensus::MAIN_NETWORK;
+        let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        for (sapling, donation, fee) in [(4_056, 0, 6_000), (4_057, 0, 6_000), (4_057, 500, 8_000)]
+        {
+            let inputs = multi_pool_values([1, 1, 0], [sapling, 100_000, 0], height);
+            let pq = pq_proposal(
+                &[sapling + 100_000],
+                height,
+                pq_address(None),
+                fee,
+                donation,
+            );
+            let payment = pq.steps().first();
+            let mixed = Proposal::single_step(
+                payment.transaction_request().clone(),
+                payment.payment_pools().clone(),
+                vec![],
+                inputs.steps().first().shielded_inputs().cloned(),
+                payment.anchor_height().unwrap(),
+                payment.balance().clone(),
+                StandardFeeRule::Zip317,
+                height.into(),
+                pq.confirmations_policy(),
+                false,
+                true,
+            )
+            .unwrap()
+            .with_proposed_version(Some(TxVersion::V7));
+            if donation > 0 {
+                // The shielded donation would strand the otherwise relayable
+                // Sapling withdrawal. Reject that split so HD can fall back.
+                assert!(matches!(
+                    bound_send_max(&params, mixed),
+                    Err(ZeckError::BelowDustThreshold(_))
+                ));
+                continue;
+            }
+            let bounded = bound_send_max_with_skips(&params, mixed).unwrap();
+            assert_eq!(bounded.proposal.proposed_version(), Some(TxVersion::V7));
+            if sapling == 4_056 {
+                assert_eq!(bounded.proposal.steps().len(), 1);
+                assert_eq!(bounded.skipped[0].gross_zatoshis, sapling);
+                assert!(bounded.skipped[0].reason.contains("relay minimum"));
+            } else {
+                assert_eq!(bounded.proposal.steps().len(), 2);
+                assert!(bounded.skipped.is_empty());
+            }
+        }
     }
 
     #[test]

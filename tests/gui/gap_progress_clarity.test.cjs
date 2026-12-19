@@ -3,11 +3,11 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync("gui/src/main.js", "utf8");
-function load(name) {
+function load(name, context = {}) {
   const start = source.indexOf(`function ${name}(`);
   assert.notEqual(start, -1, `${name} must exist`);
   const end = source.indexOf("\n}\n", start);
-  return vm.runInNewContext(`${source.slice(start, end + 3)}; ${name}`);
+  return vm.runInNewContext(`${source.slice(start, end + 3)}; ${name}`, context);
 }
 test("the displayed forty-account count does not claim the extension finished", () => {
   const label = load("scanAccountTotalText")({
@@ -38,4 +38,17 @@ test("account one triggering extension is described without a false edge claim",
   const banner=html.slice(html.indexOf('id="scan-gap-extension-banner"'),html.indexOf('class="metric-panel"',html.indexOf('id="scan-gap-extension-banner"')));
   assert.match(banner,/consecutive unused accounts/);
   assert.doesNotMatch(banner,/near the edge|not a restart/);
+});
+test("scan notifications distinguish excluded PQ funds from an empty wallet", () => {
+  const summary = load("scanCompletionSummary", { fmt: (amount) => `${amount} zats` });
+  for (const value of [0, 20_000]) {
+    const text = summary({
+      phase: "complete",
+      accounts: [{ total_zatoshis: value }],
+      summary: { excluded_pq_funds: [{ account_index: 0, gross_zatoshis: 100 }] },
+    });
+    assert.match(text, /excludes post-quantum transparent funds/);
+    assert.ok(text.includes(`${value} zats`));
+    assert.doesNotMatch(text, /No funds/);
+  }
 });

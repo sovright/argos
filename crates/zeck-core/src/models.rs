@@ -303,7 +303,12 @@ pub struct LightwalletdProbe {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanSummary {
+    /// Sum of supported balances only.
     pub total_zatoshis: u64,
+    /// PQ transparent inputs are outside recovery even if a different pool
+    /// on the same account can be swept. Carry these through review.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_pq_funds: Vec<SkippedSweepAccount>,
     pub authoritative_balances: bool,
     pub note: String,
     pub workspace_dir: String,
@@ -652,11 +657,8 @@ pub struct SweepOutcome {
     /// As on [`SweepProposal`].
     #[serde(default)]
     pub donation_note: Option<String>,
-    /// Accounts that held a balance but moved nothing because every spendable
-    /// note was below the ZIP-317 fee floor (only dust UTXOs, or funds outside
-    /// the shieldable receivers). The sweep skipped them and continued with the
-    /// other accounts rather than aborting; surfaced so a skip is visible to the
-    /// user, mirroring the dry-run proposal's `skipped_accounts`.
+    /// Balances left behind, including partial skips on accounts that also
+    /// contributed inputs. Each entry identifies the amount and reason.
     #[serde(default)]
     pub skipped_accounts: Vec<SkippedSweepAccount>,
     /// Total zatoshis *actually* placed in donation outputs and broadcast — the

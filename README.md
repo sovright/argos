@@ -166,7 +166,14 @@ broadcast outcome stops later recovery work.
 
 The combined Orchard and Ironwood figure uses the existing `orchard_zatoshis`
 report field. This recovery flow does not derive or spend post-quantum
-transparent keys. A zero result cannot rule out funds held under those keys.
+transparent keys. If the scan finds funds under those keys, it lists them
+separately and excludes them from the recovery total. A zero result cannot
+rule out other funds held under those keys.
+
+After NU8, Sapling notes spend separately from Orchard and Ironwood notes.
+If one batch cannot cover its fee or meet the recipient minimum, Argos lists
+the skipped balance and can still sweep payable batches. Keep the source
+wallet until you have checked all skipped balances.
 
 ## Sprout after NU7
 

@@ -1528,6 +1528,9 @@ async fn main() -> Result<()> {
                     "{}",
                     scan_summary_line(progress.phase, &totals, progress.error.as_deref())
                 );
+                if has_excluded_pq_funds(&progress) {
+                    eprintln!("{PQ_INPUT_NOTICE}");
+                }
             }
             notify_scan_complete(&progress);
             if progress.phase == ScanPhase::Cancelled {
@@ -1655,14 +1658,8 @@ async fn main() -> Result<()> {
                             println!("    evidence: {}", result.detail);
                         }
                         println!();
-                        // Accounts that held a balance but moved nothing (all
-                        // spendable value below the ZIP-317 fee floor): surface
-                        // the skip rather than leaving it silent.
                         if !outcome.skipped_accounts.is_empty() {
-                            println!(
-                                "Skipped {} account(s) with balances below the ZIP-317 fee floor:",
-                                outcome.skipped_accounts.len()
-                            );
+                            println!("Skipped balances");
                             for skipped in &outcome.skipped_accounts {
                                 println!(
                                     "  account {}  {}  {}",
@@ -2400,7 +2397,7 @@ fn print_sweep_preview(proposal: &SweepProposal) {
 
     if !proposal.skipped_accounts.is_empty() {
         println!();
-        println!("  Skipped accounts:");
+        println!("  Skipped balances");
         for skipped in &proposal.skipped_accounts {
             println!(
                 "    account {:>3}  gross={}  reason={}",
@@ -2491,6 +2488,16 @@ fn notify_scan_complete(progress: &argos_core::ScanProgress) {
     }
 }
 
+const PQ_INPUT_NOTICE: &str =
+    "The total excludes post-quantum transparent funds. Keep the source wallet.";
+
+fn has_excluded_pq_funds(progress: &argos_core::ScanProgress) -> bool {
+    progress
+        .summary
+        .as_ref()
+        .is_some_and(|s| !s.excluded_pq_funds.is_empty())
+}
+
 fn scan_completion_summary(progress: &argos_core::ScanProgress) -> String {
     if let Some(error) = &progress.error {
         return error.clone();
@@ -2507,6 +2514,9 @@ fn scan_completion_summary(progress: &argos_core::ScanProgress) -> String {
         .filter(|a| a.total_zatoshis > 0)
         .collect();
     let total: u64 = funded.iter().map(|a| a.total_zatoshis).sum();
+    if has_excluded_pq_funds(progress) {
+        return format!("Scan total {}. {PQ_INPUT_NOTICE}", format_zec(total));
+    }
     if funded.is_empty() {
         return "No funds were found across all scanned accounts.".to_string();
     }
@@ -3105,6 +3115,25 @@ mod tests {
             scan_completion_summary(&progress),
             "No funds were found across all scanned accounts."
         );
+    }
+
+    #[test]
+    fn completion_summary_distinguishes_pq_only_funds_from_an_empty_wallet() {
+        let mut progress = make_progress(ScanPhase::Complete, &[(0, 0)]);
+        progress.summary = Some(argos_core::ScanSummary {
+            total_zatoshis: 0,
+            excluded_pq_funds: vec![argos_core::SkippedSweepAccount {
+                account_index: 0,
+                gross_zatoshis: 1,
+                reason: "Unsupported post-quantum transparent funds.".into(),
+            }],
+            authoritative_balances: true,
+            note: String::new(),
+            workspace_dir: String::new(),
+        });
+        let body = scan_completion_summary(&progress);
+        assert!(body.contains("excludes post-quantum"));
+        assert!(!body.contains("No funds"));
     }
 
     #[test]
