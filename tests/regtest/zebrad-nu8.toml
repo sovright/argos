@@ -1,0 +1,35 @@
+# Synthetic full NU8 rehearsal. Fund the treasury near genesis. With Canopy
+# at 1, ZIP 212 enforcement begins at 32,257, before the NU8 boundary.
+[network]
+network = "Regtest"
+
+[network.testnet_parameters.activation_heights]
+BeforeOverwinter = 1
+Overwinter = 1
+Sapling = 1
+Blossom = 1
+Heartwood = 1
+Canopy = 1
+NU5 = 1
+NU6 = 1
+"NU6.1" = 1
+"NU6.2" = 1
+"NU6.3" = 1
+NU7 = 2
+NU8 = 32500
+
+[state]
+ephemeral = false
+# nu8.sh gives the entrypoint a fresh Docker volume via ZEBRA_STATE__CACHE_DIR.
+
+[rpc]
+listen_addr = "0.0.0.0:18232"
+# The isolated bridge exposes only a loopback port on the host.
+enable_cookie_auth = false
+
+[mining]
+# Public all-zoo/vote BIP-39 test vector. Private Regtest coins only.
+miner_address = "tmFzBQeQYURQartF8tcvECq1minSJwyERe2"
+
+[tracing]
+use_color = false

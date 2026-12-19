@@ -139,8 +139,8 @@ cannot authorize the sweep Argos is promising.
 
 ## Recovery across NU8
 
-**NU8 support is under qualification.** See the [test evidence and release
-blockers](docs/qualification/nu8-supported-recovery.md) before using this branch.
+See the [NU8 test results and limitations](docs/qualification/nu8-supported-recovery.md)
+for the supported recovery paths and the funded private-network rehearsal.
 
 Use a fresh lowercase Unified Address without an expiry. After NU8 activation,
 Argos can send recovered funds to either of these destinations.

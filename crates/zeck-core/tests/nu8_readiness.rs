@@ -44,6 +44,17 @@ const TRANSPARENT_CONFIG: BuildConfig = BuildConfig::Standard {
 };
 
 #[test]
+fn wallet_links_sqlite_with_the_wal_page_size_fix() {
+    // A lockfile check alone cannot tell which SQLite a target actually linked.
+    let version = rusqlite::version_number();
+    assert!(
+        version >= 3_054_000,
+        "RUSTSEC-2026-0459 requires SQLite 3.54.0 or later, linked {}",
+        rusqlite::version()
+    );
+}
+
+#[test]
 fn v7_availability_tracks_the_target_block_on_both_networks() {
     for (network, activation) in NU8_ACTIVATIONS {
         let params = consensus_network(network);

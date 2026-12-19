@@ -113,8 +113,8 @@ deny = [
 ]
 
 # ── Sources ──────────────────────────────────────────────────────────────────
-# The published wallet crates predate NU8. The only Git source permitted
-# during this transition is the upstream SDK, pinned by commit in Cargo.toml.
+# Only the qualified upstream wallet SDK is permitted as a Git source.
+# Cargo.toml pins it by commit.
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"

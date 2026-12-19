@@ -1,8 +1,9 @@
 # NU8 recovery qualification
 
-**In progress as of 2026-12-19.** This branch upgrades recovery of existing
-legacy transparent, Sapling, Orchard and Ironwood funds. Release qualification
-still requires dependency review, a SQLite fix and mined recovery evidence.
+**Local qualification completed on 2026-12-19.** The supported paths for
+legacy transparent, Sapling, Orchard and Ironwood funds passed the
+[funded rehearsal](#funded-nu8-rehearsal). The version and this report
+are separate from publication of signed binaries.
 
 ## Protocol and scope
 
@@ -65,8 +66,8 @@ are unchanged. A retry preserves signed bytes and refuses an obsolete branch.
 ## Evidence and reproduction
 
 The local macOS run with Rust 1.91.1 passed the default build, formatting and
-strict Clippy. The all-feature workspace suite passed 1,165 tests with 41
-ignored. The live scan below ran separately. All 197 GUI interaction tests
+strict Clippy. The all-feature workspace suite passed 1,167 tests with 49
+ignored. The eight private scenarios ran separately. All 197 GUI interaction tests
 passed. Chromium and WebKit each passed 26 layout checks.
 
 A SQLite regression scans a 3,000-zatoshi Sapling note and 1,000,000 zatoshis
@@ -87,7 +88,7 @@ cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-features --no-fail-fast
 node --test tests/gui/*.test.cjs
 cargo vet --locked
-cargo deny check advisories bans licenses sources
+cargo deny --locked check
 ```
 
 | Check | What it exercises |
@@ -123,30 +124,83 @@ RUSTFLAGS='' CARGO_INCREMENTAL=0 cargo test --locked -p argos-core --lib \
   nu8_testnet_compact_scan_across_activation -- --ignored --nocapture
 ```
 
-## Release blockers
+## Release qualification
 
-1. The published wallet backend, SQLite and PCZT crates used by Argos 2.0.0
-   lack the coordinated NU8 changes. All 14 librustzcash packages use
-   [revision 9c5ac830](https://github.com/zcash/librustzcash/tree/9c5ac830752a2b02c6a89826fd572bd54c37d9ba).
-   Several Git packages retain their published version numbers. CI checks the
-   full revision and requires third-party treatment in cargo-vet. The locked
-   store lacks deploy reviews for these 14 Git packages and seven registry
-   packages (`blake2`, `cookie`, `form_urlencoded`, `pin-project-lite`, `url`,
-   `zcash_script` and `zpq-blake2-160`). No new exemptions were added.
-   Follow the [review policy](../../supply-chain/README.md) or move
-   the entire stack to compatible reviewed releases and repeat qualification.
-   The newer wallet backend 0.26.0 checks transaction size and ZIP 218 limits
-   before returning a send-max proposal. A migration must preserve recovery
-   of oversized accounts that Argos currently splits after selection.
-2. Cargo-deny flags [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459.html)
-   on the inherited `libsqlite3-sys 0.35.0`. The pinned SDK requires bundled
-   `rusqlite 0.37`. Coordinate the wallet and SQLite upgrade to a patched
-   release and repeat database migration and workspace tests. Bans, sources
-   and licenses pass. No advisory exception was added.
-3. Run a funded rehearsal on a separate NU8-aware private node and proxy with
-   isolated state and synthetic keys. Verify HD shielding and follow-up,
-   mixed shielded batches, standalone transparent sweeps and imported Sapling
-   PCZT. Include PQ-only and mixed Orchard/PQ destinations. Record mined
-   txids, fees, received amounts and recovery from an interrupted batch
-   across activation. The existing NU7 Docker profiles
-   pin earlier binaries. The NU7 waiver for 2.0.0 does not cover NU8.
+### Dependency review
+
+On 2026-12-19, `cargo vet --locked` and `cargo deny --locked check` passed.
+The 22 new [automated source reviews](../../supply-chain/audits.toml)
+are local to Argos. The configuration, imported audits, publisher trust
+and exemptions are unchanged. The reviews cover eight registry versions
+and 14 Git packages at
+[9c5ac830](https://github.com/zcash/librustzcash/tree/9c5ac830752a2b02c6a89826fd572bd54c37d9ba).
+They evaluate the locked dependency graph for the Argos feature set.
+They give no assurance about the cryptographic strength of new protocols.
+
+Two records cover full registry sources (`blake2` and `zpq-blake2-160`).
+Nine are deltas from existing baselines. Eleven record acceptance of the
+exact Git revision based on published sources and review of the changes
+between those releases and the pin. For those eleven, the release archive
+hashes, publication dates and author IDs were checked against crates.io and
+the existing repository trust windows. The comparison baselines below
+are evidence for those decisions. Their metadata stays outside imports.lock.
+
+| Published baseline | Scope of comparison with the pin |
+| --- | --- |
+| equihash 0.3.1, zcash_encoding 0.6.0, zcash_keys 0.18.1 | Conversion and parameter refactoring, documentation, imports and workspace dependencies |
+| zcash_address 0.15.1, zcash_proofs 0.32.0, zcash_transparent 0.13.1, zip321 0.11.0 | Identical Rust sources plus review of dependency and packaging differences |
+| zcash_primitives 0.32.1, zcash_protocol 0.12.1 | Documentation, features, tests and the later ZIP 218 helpers. Argos applies its own limits. |
+| zcash_client_backend 0.26.0, zcash_client_sqlite 0.24.0 | Input selection, reply checks, confirmations, database queries and maturity handling. The pinned revision predates additional checks in these releases. PQ inputs remain unsupported. |
+
+Before changing the SDK, recheck oversized accounts. Argos splits them
+after input selection and newer backends can reject the initial send-max
+proposal. Keep the coordinated stack on one revision until it can be
+upgraded and qualified together.
+
+### SQLite
+
+The SDK requires rusqlite 0.37. The [manifest-only backport](../../vendor/rusqlite/README.argos.md)
+bundles SQLite 3.54.1 through libsqlite3-sys 0.39.1, including the
+[RUSTSEC-2026-0459 fix](https://rustsec.org/advisories/RUSTSEC-2026-0459.html).
+The source check compares the wrapper with the upstream archive. Tests
+check the linked SQLite version, migrate an old wallet fixture and verify
+that accounts and queued scans survive reopening. No advisory waiver was added.
+
+### Funded NU8 rehearsal
+
+All eight [private scenarios](../../tests/regtest/README.md#funded-nu8-rehearsal)
+passed on 2026-12-19 with synthetic funds. Zebra 8.0.1 and lightwalletd 0.7.0
+ran on an isolated Docker network with fresh state. The node and proxy
+agreed on the hashes and transaction contents of blocks 32,499 through
+32,501. The coinbase format changed from V6 to V7 at 32,500.
+
+The treasury transfer `ed929e2a5362bdbcfa671b5893160c9bc71228615e5121552bba4612471f0c14`
+mined at 32,491 and paid 1,000,000 zatoshis to each of seven recipients.
+All amounts in the table are zatoshis. The shielding output was spent by
+the final withdrawal. External receipts totaled 6,975,000 and fees totaled
+25,000, excluding the treasury setup.
+
+| Case | Block | Format | Fee | Received | Private transaction ID |
+| --- | ---: | --- | ---: | ---: | --- |
+| Interrupted HD account 0 | 32,495 | V6 | 4,000 | 996,000 | `38d84440adfaf816c77d0b2aea1ac38984caf6a570ac4b652e7f7bfa318d3b06` |
+| Resumed HD account 1 | 32,502 | V6 | 4,000 | 996,000 | `26737554d712f2f466b840816ef1e5e4b506ad65995ce721e1ab9c573fc15d09` |
+| Standalone transparent to PQ-only | 32,506 | V7 | 2,000 | 998,000 | `033b6b614d53ce5e38490a84b7f9cea6d2efcb577557684cdd974001b2fe53cb` |
+| Imported Sapling PCZT | 32,510 | V6 | 4,000 | 996,000 | `e3e2403be55ced7feaeb5c50fb684f8205f5a82bccbdcc3a2a5704e895bbcb18` |
+| Mixed account, Sapling | 32,514 | V6 | 4,000 | 996,000 | `608080229068bdd0a122906451000a0816badc67a4b01a909d9c93548e0cff6e` |
+| Mixed account, Ironwood | 32,518 | V6 | 2,000 | 998,000 | `7e6200cb6072f3a46fcaba904b91c47e868305931fc3776fe854a272c96860dd` |
+| HD shielding, internal | 32,522 | V6 | 3,000 | 997,000 | `5605411540adf00f9be56128ea761779dc7c3dd156f257ca9b230dc2cac47748` |
+| HD withdrawal after new review | 32,526 | V6 | 2,000 | 995,000 | `a8eb3d297be1c8a50aa839a330da8fc5b0ea5b6053b688829c3087ad31d6b230` |
+
+The interruption test cancelled execution after Zebra accepted the first
+transaction. After crossing activation it reopened the same workspace,
+reconciled that receipt and reviewed only the remaining account. The
+post-activation withdrawals to mixed Orchard/PQ addresses were checked
+by decrypting the recipient's Ironwood notes. The standalone test checked
+the mined V7 receiver, amount and fee. At 32,529 the chain contained
+exactly the nine expected non-coinbase transactions since funding, with
+an empty mempool.
+
+This is one private node behind one proxy. It tests cancellation and restart
+within a process. A process crash, independent confirmation sources and
+public-network settlement remain outside this rehearsal. A single-source
+receipt cannot establish that it is safe to discard a wallet.
