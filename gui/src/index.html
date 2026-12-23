@@ -54,6 +54,13 @@
         <div class="sidebar-bottom-actions">
           <button class="guide-btn donate-btn" id="open-donate" aria-label="Donate to support Argos">♥ Donate</button>
           <button class="guide-btn" id="open-guide" aria-label="Open user guide">? Help</button>
+          <label class="language-picker" translate="no">
+            <span class="visually-hidden">Language / 语言</span>
+            <select id="language-select" aria-label="Language / 语言">
+              <option value="en" lang="en">English</option>
+              <option value="zh-CN" lang="zh-CN">简体中文</option>
+            </select>
+          </label>
           <a class="sidebar-credit" href="https://sovright.com" target="_blank" rel="noreferrer" aria-label="Built by Sovright">
             <span class="sidebar-credit-prefix">Built by</span>
             <img class="sidebar-credit-mark" src="./assets/sovright-caption.svg" alt="Sovright" />
@@ -921,6 +928,8 @@
       </div>
     </div>
 
+    <script src="./i18n-zh-CN.js"></script>
+    <script src="./i18n.js"></script>
     <script src="./main.js"></script>
     <script src="./address-search.js"></script>
   </body>

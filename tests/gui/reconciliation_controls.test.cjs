@@ -57,7 +57,7 @@ function harness(invoke, confirm = () => true, prompt = () => "tx-1") {
     "txStatusKind", "sweepStatusCounts", "completionGuidanceInput", "loadCompletionGuidance",
     "buildReport", "buildDefaultReportPath", "renderCompleteScreen",
     "applyReconciledTransactions", "refreshSweepStatus", "retryStoredSweepTransaction",
-    "confirmationSourcesFromForm", "showSavedTransactions",
+    "confirmationSourcesFromForm", "showSavedTransactions", "tr",
   ], {
     $, state, invoke: routed, window: { confirm, prompt }, Date,
     document: { createElement: element },
