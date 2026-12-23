@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="使用 Argos 救援钱包恢复 ZecWallet Lite 助记词、旧钱包文件和 Zcash 支付密钥的用户指南。"
+    />
+    <meta name="theme-color" content="#5d8aa8" />
+    <link rel="canonical" href="https://argos.sovright.com/zh/guide.html" />
+    <link rel="alternate" hreflang="en" href="https://argos.sovright.com/guide.html" />
+    <link rel="alternate" hreflang="zh-Hans" href="https://argos.sovright.com/zh/guide.html" />
+    <link rel="alternate" hreflang="x-default" href="https://argos.sovright.com/guide.html" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="Sovright" />
+    <meta property="og:title" content="Argos 用户指南 | Sovright" />
+    <meta
+      property="og:description"
+      content="按照 Argos 的恢复流程操作：选择恢复来源、检查、扫描、归集、故障排除和导出报告。"
+    />
+    <meta property="og:url" content="https://argos.sovright.com/zh/guide.html" />
+    <meta property="og:image" content="https://argos.sovright.com/assets/zeck-og.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Argos 救援钱包社交卡片，带有 Sovright 品牌和桌面恢复预览。" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Argos 用户指南 | Sovright" />
+    <meta name="twitter:description" content="安装并使用 Argos，安全地恢复旧的 Zcash 钱包和支付密钥。" />
+    <meta name="twitter:image" content="https://argos.sovright.com/assets/zeck-og.png" />
+    <title>Argos 用户指南 | Sovright</title>
+    <link rel="icon" href="../assets/zeck-icon.svg" />
+    <link rel="stylesheet" href="../styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="./index.html" aria-label="Argos 首页">
+        <img src="../assets/zeck-icon.svg" alt="" width="32" height="32" />
+        <span>Argos</span>
+      </a>
+      <div class="header-right">
+        <nav class="site-nav" aria-label="主导航">
+          <a href="./index.html">首页</a>
+          <a href="#before">开始之前</a>
+          <a href="#walkthrough">操作步骤</a>
+          <a href="#troubleshooting">故障排除</a>
+          <a href="./sapling-migration.html">Sapling 迁移</a>
+          <a href="./index.html#help">获取帮助</a>
+          <a class="lang-switch" href="../guide.html" hreflang="en" lang="en">English</a>
+        </nav>
+        <a class="sovright-mark" href="https://sovright.com" aria-label="Sovright">
+          <img src="../assets/sovright-logo-caption.svg" alt="Sovright" />
+        </a>
+      </div>
+    </header>
+
+    <main>
+      <section class="guide-hero">
+        <p class="eyebrow">用户指南</p>
+        <h1>用 Argos 恢复旧的 Zcash 钱包</h1>
+        <p>
+          本指南按照桌面向导的顺序，从首次启动一直讲到扫描、归集和导出恢复报告。在打开存有真实资金的钱包之前，请先阅读安全说明。</p>
+      </section>
+
+      <section class="guide-layout">
+        <aside class="toc" aria-label="指南目录">
+          <a href="#before">开始之前</a>
+          <a href="#install">安装</a>
+          <a href="#walkthrough">恢复步骤</a>
+          <a href="#sapling">Sapling 迁移</a>
+          <a href="#sprout">NU7 之后的 Sprout</a>
+          <a href="#report">恢复报告</a>
+          <a href="#troubleshooting">故障排除</a>
+          <a href="#security">安全清单</a>
+        </aside>
+
+        <article class="guide-content">
+          <section id="before">
+            <h2>开始之前</h2>
+            <div class="callout">
+              <strong>有一项提案拟从 2027 年 1 月 12 日起暂停 Sapling 交易。</strong>
+              <span>该提案尚未定案。如果您的旧钱包中有 Sapling 资金，请阅读<a href="./sapling-migration.html">Sapling 迁移说明</a>，并尽早完成迁移。</span>
+            </div>
+            <div class="callout">
+              <strong>在 NU7 之下，Sprout 资金无法花费。</strong>
+              <span>NU7 不再允许版本 4 交易，而这是唯一支持花费 Sprout 的交易格式。Argos 会识别钱包文件中的 Sprout 记录并说明这一限制，同时继续恢复透明和 Sapling 资金。参见 <a href="https://zips.z.cash/zip-0259">ZIP 259</a>。</span>
+            </div>
+            <p>
+              Argos 支持 ZecWallet Lite 助记词、ZecWallet Lite 或 zcashd 钱包文件，以及独立的 Sapling 支付密钥。您需要一台可信的电脑、网络连接，以及一个由您掌控的新版 Zcash 目标地址。</p>
+            <div class="callout">
+              <strong>不要在本网站输入您的助记词。</strong>
+              <span>
+                首页和用户指南只是说明文档。助记词、钱包文件、钱包密码和支付密钥只能输入到已签名的 Argos 应用中。</span>
+            </div>
+            <h3>请准备好</h3>
+            <ul>
+              <li>您的助记词、原始钱包文件，或独立支付密钥的备份。</li>
+              <li>一个由您掌控的钱包中的 Zcash 统一地址。</li>
+              <li>一个恢复用的工作区文件夹，并留有足够磁盘空间保存同步的钱包数据。</li>
+              <li>大致的钱包创建日期或区块高度（如果知道）。</li>
+            </ul>
+          </section>
+
+          <section id="install">
+            <h2>安装</h2>
+            <ol>
+              <li>下载适用于您操作系统的 Argos 版本。</li>
+              <li>如果发布时附有签名或校验和，请进行验证。</li>
+              <li>在您信任并保持更新的电脑上安装应用。</li>
+              <li>打开 Argos，确认应用标题显示为 ZecWallet Lite Recovery。</li>
+            </ol>
+          </section>
+
+          <section id="walkthrough">
+            <h2>恢复步骤</h2>
+            <h3>1. 欢迎</h3>
+            <p>
+              如果使用旧的 ZecWallet Lite HD 路径，请选择<strong>“我有助记词”</strong>；如果使用 ZecWallet Lite 文件、zcashd <code>wallet.dat</code> 或独立 Sapling 密钥，请选择<strong>“我有钱包文件”</strong>。用助记词恢复不需要钱包文件。</p>
+
+            <h3>2a. 输入助记词</h3>
+            <p>
+              粘贴完整的助记词，然后点击<strong>“验证助记词”</strong>。Argos 会在本地检查单词数量和 BIP-39 校验和。扫描会话开始后，应用会清空助记词输入框。</p>
+
+            <h3>2b. 钱包文件或支付密钥</h3>
+            <p>
+              选择、拖入或输入钱包文件的路径。Argos 只读取文件，绝不会修改它。对于加密钱包，请在提示时输入钱包密码；密码只在内存中使用，不会写入磁盘。继续之前，请查看恢复出的透明和 Sapling 密钥数量、Sprout 提示，以及 Argos 无法读取的记录。</p>
+            <p>
+              如果您没有文件，而是有 zcashd 的 Sapling 扩展支付密钥，请粘贴一个或多个<code>secret-extended-key-main1…</code> 或 <code>secret-extended-key-test1…</code> 密钥，每行一个，并在继续之前检查。查看密钥不被接受，因为它们无法授权归集。</p>
+
+            <h3>3. 配置</h3>
+            <p>
+              选择主网或测试网，输入钱包生日高度，并提供 lightwalletd 服务器地址。多个以逗号分隔的 lightwalletd
+              地址会按顺序作为备用尝试。生日高度和账户范围设置只适用于由助记词派生的 HD 恢复；导入的密钥集合是固定的，不使用 HD 间隔限制（gap limit）搜索。</p>
+            <p>
+              大多数情况下请保持自动间隔限制模式开启。只有在您清楚需要检查多少个账户时，才指定账户数量。</p>
+
+            <h3>4. 扫描</h3>
+            <p>
+              Argos 会同步压缩区块，检查派生出的旧账户结构或导入的密钥，并汇总所覆盖的余额。助记词恢复覆盖透明、Sapling 和 Orchard；不含助记词的 zcashd 导入覆盖其中的透明和 Sapling 密钥；不支持的 Sprout 记录会单独列出，以免把部分总额误认为整个钱包的余额。本地工作区让您可以继续或重复扫描，而无需从头开始。升级到 1.5.5 时，缺少当前存储保护的旧工作区会被保留，但需要在新的数据目录中重新扫描。请保留旧目录和原始恢复来源，并在再次恢复这些资金之前核对已经广播的交易。</p>
+
+            <h3>5. 归集</h3>
+            <p>
+              验证目标统一地址，查看总额、手续费估算、净额、备注以及被跳过的账户。导入的 Sapling 账户和透明 UTXO
+              可能会产生多笔交易。归集一经广播便不可撤销。</p>
+
+            <h3>6. 完成</h3>
+            <p>
+              查看广播和确认结果。如果交易已被 lightwalletd 接受，但在有限的等待时间结束前尚未被打包，它可能会一直显示为待确认。</p>
+          </section>
+
+          <section id="sapling">
+            <h2>Sapling 迁移</h2>
+            <p>一项社区提案拟从 2027 年 1 月 12 日起通过软分叉暂停所有 Sapling 交易，直到抗量子恢复方案上线。该提案仍在投票中，尚未定案。从 Sapling 迁出时，请使用 Argos 2.1.0 或更高版本，并选择带有 Orchard 接收方的统一地址，NU8 之后资金会付入 Ironwood。完整说明请见 <a href="./sapling-migration.html">Sapling 迁移说明</a>。</p>
+          </section>
+
+          <section id="nu7-supported">
+            <h2>NU7 下支持的恢复</h2>
+            <p>在提交或重试受支持的归集之前，Argos 会检查当前的共识分支、交易过期时间和屏蔽交易包限制。大额恢复可能会产生多笔交易。在每个交易 ID 的结果确定之前，请保存好它；如果某次广播的结果未知，后续的恢复操作会停止。</p>
+          </section>
+
+          <section id="sprout">
+            <h2>NU7 之后的 Sprout</h2>
+            <p>NU7 不再允许版本 4 交易，而这是唯一支持花费 Sprout 的交易格式。按照这些规则，剩余的 Sprout 资金无法花费。Argos 不再导入独立的 Sprout 密钥、扫描 Sprout 历史或构建 Sprout 归集交易。</p>
+            <p>包含 Sprout 记录的钱包文件仍然可以恢复其中受支持的透明和 Sapling 资金。Argos 会显示说明提示；识别出的记录数量并不代表 Sprout 余额。</p>
+            <p>现有的钱包文件、检查点、日志和数据包不会被改动。请保留旧的恢复文件和交易记录。此版本不会核对或清理已移除的 Sprout 流程所留下的文件。</p>
+          </section>
+
+          <section id="report">
+            <h2>恢复报告</h2>
+            <p>
+              完成页面可以保存纯文本格式的恢复报告。请把它与您自己的恢复笔记放在一起。报告可以帮助您记住目标地址、已广播的交易 ID、被跳过的账户，以及本次会话使用的工作区路径。</p>
+          </section>
+
+          <section id="troubleshooting">
+            <h2>故障排除</h2>
+            <details open>
+              <summary>扫描找到了资金，但归集失败</summary>
+              <p>
+                请先检查 Argos 的版本。Zcash 在主网区块 <strong>3,428,143</strong> 激活了 Ironwood 网络升级（NU6.3）。<strong>1.1.0</strong> 之前的 Argos 版本构建的归集交易已不被网络接受，因此归集会被拒绝。</p>
+              <p>
+                扫描不受影响，这正是容易让人困惑的地方：资金能被正常找到和显示，只有最后的归集失败。资金没有任何损失，也没有被移动，被拒绝的交易从未生效。请<a href="./index.html#download">下载最新版本</a>，然后重新进行恢复。</p>
+            </details>
+            <details open>
+              <summary>归集显示已完成，但目标地址没有收到资金</summary>
+              <p>
+                请检查 Argos 的版本。归集透明资金分两步：Argos 先将资金屏蔽，再把屏蔽余额发送到您的目标地址。在 <strong>1.3.0</strong> 之前的版本中，两步之间的等待可能会提前放弃，跳过发送，却仍然报告归集已完成。</p>
+              <p>
+                您的资金从未处于风险之中。它们以屏蔽形式留在同一个钱包中，由您的助记词派生的密钥控制，没有离开您的掌控，也没有转给任何人。受影响的归集在恢复报告中会显示一笔屏蔽交易，但没有归集交易。</p>
+              <p>
+                请<a href="./index.html#download">下载最新版本</a>，然后重新进行恢复。归集会找到屏蔽余额，并将其发送到您的目标地址。</p>
+            </details>
+            <details>
+              <summary>助记词验证失败</summary>
+              <p>
+                请数一下单词数量，检查拼写，并确认这确实是 ZecWallet Lite 的助记词。有效的助记词由 12、15、18、21 或24 个 BIP-39 单词组成。</p>
+            </details>
+            <details>
+              <summary>扫描很慢</summary>
+              <p>
+                钱包生日高度越早，需要同步的压缩区块就越多。请使用您所知道的、最接近且安全的钱包创建日期，保留工作区文件夹，让应用从上次进度继续。</p>
+            </details>
+            <details>
+              <summary>无法连接服务器</summary>
+              <p>
+                请尝试推荐的预设，必要时切换网络，或输入多个以逗号分隔的 lightwalletd 地址。</p>
+            </details>
+            <details>
+              <summary>某个账户的归集被跳过</summary>
+              <p>
+                请在归集方案中查看跳过原因。常见原因包括金额过小（粉尘）、手续费上限，或可花费余额不足。</p>
+            </details>
+            <details>
+              <summary>钱包中包含 Sprout 记录</summary>
+              <p>NU7 使 Sprout 资金无法花费。该提示不会妨碍恢复同一钱包中的透明和 Sapling 资金。请保留原始文件；受支持资金池的总额并不代表钱包中 Sprout 资金的情况。</p>
+            </details>
+          </section>
+
+          <section id="security">
+            <h2>安全清单</h2>
+            <ul>
+              <li>使用您掌控的电脑；当任何恢复密钥显示在屏幕上时，避免屏幕共享。</li>
+              <li>优先使用加密磁盘和加密交换分区（或关闭交换分区）；密钥在内存中时，避免睡眠或休眠。</li>
+              <li>确认您是从官方发布页面下载的 Argos。</li>
+              <li>在确认归集之前，先验证目标统一地址。</li>
+              <li>如果希望手续费超过某个值时应用停止，请设置最高手续费上限。</li>
+              <li>在所有相关资金池都已归集并确认之前，请保留原始钱包文件。</li>
+              <li>保留恢复报告，但不要在其中存放助记词、钱包密码或支付密钥。</li>
+            </ul>
+          </section>
+        </article>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <span>Argos 救援钱包</span>
+      <a href="./index.html">首页</a>
+      <a href="./index.html#help">获取帮助</a>
+      <a href="https://github.com/sovright/argos">源代码</a>
+      <a href="../guide.html" hreflang="en" lang="en">English</a>
+    </footer>
+  </body>
+</html>

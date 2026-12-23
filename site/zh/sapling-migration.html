@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="在拟议的 1 月 12 日暂停之前，如何把 Zcash 资金从 Sapling 池迁出，包括使用 Argos 迁移 ZecWallet Lite 和 zcashd 旧钱包。"
+    />
+    <meta name="theme-color" content="#5d8aa8" />
+    <link rel="canonical" href="https://argos.sovright.com/zh/sapling-migration.html" />
+    <link rel="alternate" hreflang="en" href="https://argos.sovright.com/sapling-migration.html" />
+    <link rel="alternate" hreflang="zh-Hans" href="https://argos.sovright.com/zh/sapling-migration.html" />
+    <link rel="alternate" hreflang="x-default" href="https://argos.sovright.com/sapling-migration.html" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="Sovright" />
+    <meta property="og:title" content="把 ZEC 从 Sapling 迁出 | Argos" />
+    <meta
+      property="og:description"
+      content="一项软分叉提案拟从 1 月 12 日起暂停所有 Sapling 交易。哪些已确定、哪些尚未确定，以及现在如何迁出旧的 Sapling 资金。"
+    />
+    <meta property="og:url" content="https://argos.sovright.com/zh/sapling-migration.html" />
+    <meta property="og:image" content="https://argos.sovright.com/assets/zeck-og.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Argos 救援钱包社交卡片，带有 Sovright 品牌和桌面恢复预览。" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="把 ZEC 从 Sapling 迁出 | Argos" />
+    <meta
+      name="twitter:description"
+      content="拟议的 1 月 12 日 Sapling 暂停意味着什么，以及如何用 Argos 迁出旧的 Sapling 资金。"
+    />
+    <meta name="twitter:image" content="https://argos.sovright.com/assets/zeck-og.png" />
+    <title>把 ZEC 从 Sapling 迁出 | Argos</title>
+    <link rel="icon" href="../assets/zeck-icon.svg" />
+    <link rel="stylesheet" href="../styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="./index.html" aria-label="Argos 首页">
+        <img src="../assets/zeck-icon.svg" alt="" width="32" height="32" />
+        <span>Argos</span>
+      </a>
+      <div class="header-right">
+        <nav class="site-nav" aria-label="主导航">
+          <a href="./index.html">首页</a>
+          <a href="./guide.html">用户指南</a>
+          <a href="#status">当前状态</a>
+          <a href="#with-argos">用 Argos 迁移</a>
+          <a href="./index.html#help">获取帮助</a>
+          <a class="lang-switch" href="../sapling-migration.html" hreflang="en" lang="en">English</a>
+        </nav>
+        <a class="sovright-mark" href="https://sovright.com" aria-label="Sovright">
+          <img src="../assets/sovright-logo-caption.svg" alt="Sovright" />
+        </a>
+      </div>
+    </header>
+
+    <main>
+      <section class="guide-hero">
+        <p class="eyebrow">Sapling 迁移</p>
+        <h1>把 ZEC 从 Sapling 迁出</h1>
+        <p>
+          社区中的一项提案拟从 2027 年 1 月 12 日起暂停所有 Sapling 交易，直到抗量子恢复方案上线。该提案尚未定案。现在迁出 Sapling 资金只需一笔交易的手续费，无论结果如何都能消除风险。本页说明提案的内容，以及如何用 Argos 迁出旧钱包中的资金。</p>
+      </section>
+
+      <section class="guide-layout">
+        <aside class="toc" aria-label="本页目录">
+          <a href="#status">当前状态</a>
+          <a href="#proposal">提案内容</a>
+          <a href="#why-now">为什么现在就迁移</a>
+          <a href="#affected">您是否受影响？</a>
+          <a href="#destination">迁往何处</a>
+          <a href="#with-argos">用 Argos 迁移</a>
+          <a href="#other-wallets">其他钱包</a>
+          <a href="#missed">如果错过日期</a>
+          <a href="#scams">防骗提醒</a>
+        </aside>
+
+        <article class="guide-content">
+          <section id="status">
+            <h2>当前状态</h2>
+            <div class="callout">
+              <strong>这是一项提案，不是最终决定。</strong>
+              <span>
+                本页内容已于 2026 年 12 月 23 日对照论坛原帖核实。在社区和矿工达成一致之前，下列日期之外的内容都未确定。最新进展请查看<a href="https://forum.zcashcommunity.com/t/proposal-to-disable-sapling-withdrawals-on-jan-12th-until-quantum-recovery-goes-live/60414">论坛原帖</a>（英文）。</span>
+            </div>
+            <ul>
+              <li><strong>2026 年 12 月 22 日：</strong>提案发布于 Zcash 社区论坛，由多家生态组织联署，其中包括 Argos 的开发方 Sovright。</li>
+              <li><strong>2026 年 12 月 23 日至 2027 年 1 月 5 日（UTC）：</strong>进行不具约束力的持币人投票和ZCAP 投票。选项包括：按计划在 1 月 12 日暂停；仅在证明存在迫在眉睫的威胁时才暂停；或暂不制定政策。此外还需要矿工同意。</li>
+              <li><strong>2027 年 1 月 12 日：</strong>拟议的暂停日期。提案尚未给出具体区块高度或时刻，请务必提前很多天完成迁移。</li>
+            </ul>
+          </section>
+
+          <section id="proposal">
+            <h2>提案内容</h2>
+            <p>
+              近期研究改进了针对 Sapling 所依赖的配对友好曲线的攻击。提案作者表示，这些攻击目前无法实际执行，但已不能确保在 Sapling 的预期使用期内始终遥不可及。他们称该提案纯属预防措施，并表示目前未发现任何针对 Sapling 的实际攻击。</p>
+            <p>
+              提案内容是通过协调一致的软分叉停止所有 Sapling 交易。留在 Sapling 中的资金不会被移动，也不会被没收；暂停期间任何人（包括攻击者）都无法花费这些资金。Sapling 将通过抗量子恢复电路重新开放，提案的目标是在 1 月的网络升级（NU9）中上线。这一时间只是目标，不是承诺。</p>
+            <p>
+              自 NU8 网络升级起，资金已经不能再存入 Sapling。Orchard 和 Ironwood 不受本提案影响，但提案也建议 Orchard 用户迁移到 Ironwood。论坛上仍有部分细节存在争议，尤其是丢失支付密钥的用户将来能否恢复资金，相关贡献者表示目前无人能对此作出承诺。</p>
+          </section>
+
+          <section id="why-now">
+            <h2>为什么在尚未定案时就迁移</h2>
+            <p>
+              无论投票结果如何，迁移成本都很低，而且是安全的。等待则有两个风险：从 1 月 12 日起，您的资金可能被冻结直到恢复方案上线；而且某些类型的密钥可能根本不在恢复范围内。</p>
+            <div class="callout">
+              <strong>钱包文件和独立密钥的风险最高。</strong>
+              <span>
+                提案指出，非标准的 Sapling 用法无法保证可以恢复。其中举例包括：从 zcashd 导出的裸支付密钥、未按标准派生方式生成的密钥，以及缺少父级支付密钥的早期导出。FROST 多签也不在首批恢复电路的支持范围内。如果您需要用 zcashd 的 <code>wallet.dat</code> 或 <code>secret-extended-key-main1…</code>
+                字符串恢复资金，请在 1 月 12 日之前迁出。标准助记词钱包预计可以恢复，但现在迁移就不必依赖这一点。</span>
+            </div>
+          </section>
+
+          <section id="affected">
+            <h2>您是否受影响？</h2>
+            <p>如果符合以下任一情况，您很可能持有 Sapling 资金：</p>
+            <ul>
+              <li>您使用过 ZecWallet Lite，并且从未转出余额。</li>
+              <li>您运行过 zcashd，或者仍保存着旧的 <code>wallet.dat</code> 或备份。</li>
+              <li>您有 <code>zs1…</code> 地址或导出的 Sapling 支付密钥。</li>
+              <li>您运营的交易所、托管、挖矿收益或矿池钱包会接收 Sapling 付款。</li>
+            </ul>
+            <p>
+              也请检查被遗忘的钱包和旧备份。提案请所有人都检查一遍，因为最容易被困住的，正是您忘记的那笔余额。</p>
+          </section>
+
+          <section id="destination">
+            <h2>迁往何处</h2>
+            <p>提案给出了两个目标：</p>
+            <ul>
+              <li><strong>Ironwood（推荐）。</strong>转到带有 Orchard 接收方的统一地址。NU8 之后，Argos 会将资金经该接收方付入 Ironwood 池，资金保持屏蔽状态。<a href="https://zodl.com">ZODL</a> 等手机钱包在“收款”页面会显示这样的地址。</li>
+              <li><strong>抗量子（PQ）透明地址。</strong>Argos 2.1.0 可以向只包含抗量子透明接收方的统一地址付款。金额和接收方会永久公开在链上，因此 Argos 会在发送前请您确认。</li>
+            </ul>
+            <p>
+              不要使用仅限 Sapling 的地址（<code>zs1…</code>，或只含 Sapling 接收方的统一地址）作为目标地址，否则资金仍会留在 Sapling 中。</p>
+          </section>
+
+          <section id="with-argos">
+            <h2>用 Argos 迁出旧钱包资金</h2>
+            <p>
+              Argos 可以迁出 ZecWallet Lite 助记词、ZecWallet Lite 和 zcashd 钱包文件，以及独立 Sapling
+              支付密钥中的资金。在暂停生效之前，Sapling 花费仍然有效。</p>
+            <ol>
+              <li><strong>安装 Argos 2.1.0 或更高版本</strong>，请从<a href="https://github.com/sovright/argos/releases">发布页面</a>下载。2.1.0 是首个通过 NU8
+                验证的版本，请勿使用旧版本。</li>
+              <li><strong>准备目标地址</strong>：如上所述，带有 Orchard 接收方，并且来自您掌握助记词的钱包。</li>
+              <li><strong>尽早开始恢复。</strong>旧钱包的扫描可能需要数小时，Sapling 资金也可能分成多笔交易发送。请在 1 月 12 日之前预留几天时间，以防服务器缓慢或需要重试。</li>
+              <li><strong>按照</strong><a href="./guide.html#walkthrough">用户指南</a><strong>中的正常恢复步骤操作</strong>：选择助记词、钱包文件或支付密钥，扫描，然后确认。</li>
+              <li><strong>仔细检查确认页面。</strong>核对目标地址、手续费，以及 Argos 提示无法支付的批次。导入的 Sapling 账户和透明资金可能会产生多笔交易。</li>
+              <li><strong>保存每一个交易 ID</strong>并导出恢复报告。确认资金已到达目标钱包后，再停用旧的助记词、钱包文件或密钥。</li>
+            </ol>
+            <p>Argos 无法花费 Sprout 资金。自 NU7 起，Sprout 资金已无法花费。</p>
+          </section>
+
+          <section id="other-wallets">
+            <h2>如果资金在其他钱包中</h2>
+            <p>
+              如果您的 Sapling 资金在仍有维护的钱包中，请使用该钱包自带的迁移功能或说明。提案附有一段使用 Zkool 把 Sapling 资金迁到 Ironwood 的视频教程。Argos 面向的是已经没有可用应用的钱包和密钥。</p>
+          </section>
+
+          <section id="missed">
+            <h2>如果错过日期</h2>
+            <p>
+              如果暂停生效时您的资金仍在 Sapling 中，资金会原地保留，不会丢失，其他人也无法移动。请妥善保管您的助记词、钱包文件和密钥，因为恢复时需要用到，并留意恢复升级的官方公告。Argos 计划在抗量子恢复上线后为 Sapling 用户提供支持。</p>
+          </section>
+
+          <section id="scams">
+            <h2>防骗提醒</h2>
+            <div class="callout">
+              <strong>任何人帮助您都不需要您的助记词或密钥。</strong>
+              <span>
+                任何声称可以替您转移资金或“解除暂停”的提议都是骗局。Argos 支持人员绝不会索要您的助记词、钱包文件、钱包密码或支付密钥。只在已签名的 Argos 桌面应用中输入恢复密钥，切勿在任何网站上输入。</span>
+            </div>
+            <p>
+              遇到问题或不确定？请通过 GitHub Discussions、Signal 群组或电子邮件<a href="./index.html#help">联系我们</a>。</p>
+          </section>
+        </article>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <span>Argos 救援钱包</span>
+      <a href="./index.html">首页</a>
+      <a href="./guide.html">用户指南</a>
+      <a href="./index.html#help">获取帮助</a>
+      <a href="https://github.com/sovright/argos">源代码</a>
+      <a href="../sapling-migration.html" hreflang="en" lang="en">English</a>
+    </footer>
+  </body>
+</html>

@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="How to move Zcash funds out of the Sapling pool before the proposed January 12 pause, including legacy ZecWallet Lite and zcashd wallets, with Argos."
+    />
+    <meta name="theme-color" content="#5d8aa8" />
+    <link rel="canonical" href="https://argos.sovright.com/sapling-migration.html" />
+    <link rel="alternate" hreflang="en" href="https://argos.sovright.com/sapling-migration.html" />
+    <link rel="alternate" hreflang="zh-Hans" href="https://argos.sovright.com/zh/sapling-migration.html" />
+    <link rel="alternate" hreflang="x-default" href="https://argos.sovright.com/sapling-migration.html" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:locale:alternate" content="zh_CN" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="Sovright" />
+    <meta property="og:title" content="Move your ZEC out of Sapling | Argos" />
+    <meta
+      property="og:description"
+      content="A proposed soft fork would pause every Sapling transaction from January 12. What is decided, what is not, and how to move legacy Sapling funds now."
+    />
+    <meta property="og:url" content="https://argos.sovright.com/sapling-migration.html" />
+    <meta property="og:image" content="https://argos.sovright.com/assets/zeck-og.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Argos Rescue Wallet social card with Sovright branding and a desktop recovery preview."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Move your ZEC out of Sapling | Argos" />
+    <meta
+      name="twitter:description"
+      content="What the proposed January 12 Sapling pause means and how to move legacy Sapling funds with Argos."
+    />
+    <meta name="twitter:image" content="https://argos.sovright.com/assets/zeck-og.png" />
+    <title>Move your ZEC out of Sapling | Argos</title>
+    <link rel="icon" href="./assets/zeck-icon.svg" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="./index.html" aria-label="Argos home">
+        <img src="./assets/zeck-icon.svg" alt="" width="32" height="32" />
+        <span>Argos</span>
+      </a>
+      <div class="header-right">
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="./index.html">Splash Page</a>
+          <a href="./guide.html">User Guide</a>
+          <a href="#status">Status</a>
+          <a href="#with-argos">Migrate with Argos</a>
+          <a href="./index.html#help">Get help</a>
+          <a class="lang-switch" href="./zh/sapling-migration.html" hreflang="zh-Hans" lang="zh-Hans">中文</a>
+        </nav>
+        <a class="sovright-mark" href="https://sovright.com" aria-label="Sovright">
+          <img src="./assets/sovright-logo-caption.svg" alt="Sovright" />
+        </a>
+      </div>
+    </header>
+
+    <main>
+      <section class="guide-hero">
+        <p class="eyebrow">Sapling migration</p>
+        <h1>Move your ZEC out of Sapling</h1>
+        <p>
+          A community proposal would pause every Sapling transaction from January 12, 2027
+          until a post-quantum recovery path goes live. It is not decided yet. Moving your
+          Sapling funds now costs one transaction fee and removes the risk either way. This
+          page explains what is proposed and how to move legacy funds with Argos.
+        </p>
+      </section>
+
+      <section class="guide-layout">
+        <aside class="toc" aria-label="Page contents">
+          <a href="#status">Current status</a>
+          <a href="#proposal">What is proposed</a>
+          <a href="#why-now">Why move now</a>
+          <a href="#affected">Are you affected?</a>
+          <a href="#destination">Where to move funds</a>
+          <a href="#with-argos">Migrate with Argos</a>
+          <a href="#other-wallets">Other wallets</a>
+          <a href="#missed">If you miss the date</a>
+          <a href="#scams">Scam warning</a>
+        </aside>
+
+        <article class="guide-content">
+          <section id="status">
+            <h2>Current status</h2>
+            <div class="callout">
+              <strong>This is a proposal, not a decision.</strong>
+              <span>
+                Last checked against the forum thread on December 23, 2026. Nothing below the
+                dates in this box is settled until the community and miners agree. Check the
+                <a href="https://forum.zcashcommunity.com/t/proposal-to-disable-sapling-withdrawals-on-jan-12th-until-quantum-recovery-goes-live/60414">original proposal</a>
+                for the latest.
+              </span>
+            </div>
+            <ul>
+              <li><strong>December 22, 2026:</strong> the proposal was posted on the Zcash
+                Community Forum, co-signed by several ecosystem organisations including
+                Sovright, the maker of Argos.</li>
+              <li><strong>December 23, 2026 to January 5, 2027 (UTC):</strong> non-binding
+                coinholder and ZCAP polls. The options are to schedule the January 12 pause, to
+                pause only if an imminent threat is demonstrated, or to set no policy for now.
+                Miners also have to agree.</li>
+              <li><strong>January 12, 2027:</strong> the proposed pause date. The proposal gives
+                no block height or time of day yet, so plan to finish well before that date.</li>
+            </ul>
+          </section>
+
+          <section id="proposal">
+            <h2>What is proposed</h2>
+            <p>
+              Recent research improved attacks on the pairing-friendly curve that Sapling
+              depends on. The authors say these attacks cannot be carried out today, but no
+              longer clearly stay out of reach for Sapling's expected lifetime. They call the
+              proposal purely precautionary and say they know of no active attack on Sapling.
+            </p>
+            <p>
+              The proposal is a coordinated soft fork that stops every Sapling transaction.
+              Funds left in Sapling do not move and are not taken; nobody, including an
+              attacker, can spend them while the pause lasts. Sapling would reopen through a
+              post-quantum recovery circuit, which the proposal targets for a network upgrade
+              (NU9) in January. That timing is a target, not a promise.
+            </p>
+            <p>
+              Sapling deposits are already closed since the NU8 upgrade. Orchard and Ironwood
+              are not affected by this proposal, although Orchard holders are encouraged to move
+              to Ironwood as well. Some details are still being argued on the forum, notably
+              how users who lost their spending keys could ever recover, which contributors say
+              no one can commit to today.
+            </p>
+          </section>
+
+          <section id="why-now">
+            <h2>Why move now, before anything is decided</h2>
+            <p>
+              Moving is cheap and safe whichever way the poll goes. Waiting carries two risks:
+              your funds could be frozen from January 12 until recovery ships, and some kinds of
+              keys may not be covered by recovery at all.
+            </p>
+            <div class="callout">
+              <strong>Wallet files and standalone keys are the highest-risk case.</strong>
+              <span>
+                The proposal says recovery of non-standard Sapling setups cannot be guaranteed.
+                Its examples include bare spending keys exported from zcashd, keys created outside
+                the standard derivation, and early exports that lack the parent spending key.
+                FROST multisig is also not covered by the first recovery circuits. If you would
+                recover with a zcashd <code>wallet.dat</code> or a
+                <code>secret-extended-key-main1…</code> string, move those funds before
+                January 12. Standard seed-phrase wallets are expected to be recoverable, but
+                moving now means you do not depend on it.
+              </span>
+            </div>
+          </section>
+
+          <section id="affected">
+            <h2>Are you affected?</h2>
+            <p>You probably hold Sapling funds if any of these apply:</p>
+            <ul>
+              <li>You used ZecWallet Lite and never moved the balance.</li>
+              <li>You ran zcashd, or still have an old <code>wallet.dat</code> or backup.</li>
+              <li>You have <code>zs1…</code> addresses or exported Sapling spending keys.</li>
+              <li>You run exchange, custody, mining payout or pool wallets that receive Sapling
+                payments.</li>
+            </ul>
+            <p>
+              Check forgotten wallets and old backups too. The proposal asks everyone to look,
+              because a balance you forgot about is the one most likely to be stuck.
+            </p>
+          </section>
+
+          <section id="destination">
+            <h2>Where to move funds</h2>
+            <p>The proposal names two destinations:</p>
+            <ul>
+              <li><strong>Ironwood (recommended).</strong> Send to a Unified Address that has an
+                Orchard receiver. After NU8, Argos pays that receiver into the Ironwood pool, so
+                the funds stay shielded. Mobile wallets such as
+                <a href="https://zodl.com">ZODL</a> show such an address on their Receive
+                screen.</li>
+              <li><strong>A post-quantum (PQ) transparent address.</strong> Argos 2.1.0 can pay a
+                Unified Address that contains only a PQ transparent receiver. The amount and the
+                receiver are public on the chain forever, so Argos asks you to review this before
+                it sends.</li>
+            </ul>
+            <p>
+              Do not use a Sapling-only address (<code>zs1…</code>, or a Unified Address with only
+              a Sapling receiver) as the destination. That would leave the funds in Sapling.
+            </p>
+          </section>
+
+          <section id="with-argos">
+            <h2>Migrate legacy funds with Argos</h2>
+            <p>
+              Argos moves funds from ZecWallet Lite seed phrases, ZecWallet Lite and zcashd wallet
+              files, and standalone Sapling spending keys. Sapling spends are still valid until a
+              pause activates.
+            </p>
+            <ol>
+              <li><strong>Install Argos 2.1.0 or later</strong> from the
+                <a href="https://github.com/sovright/argos/releases">release page</a>. 2.1.0 is the
+                first release qualified for NU8; do not use an older copy.</li>
+              <li><strong>Get a destination address</strong> with an Orchard receiver, as described
+                above, from a wallet whose seed phrase you control.</li>
+              <li><strong>Start the recovery early.</strong> Scans of old wallets can take hours,
+                and Sapling funds may be sent in separate transactions. Leave yourself several
+                days before January 12 in case a server is slow or something needs a retry.</li>
+              <li><strong>Follow the normal recovery steps</strong> in the
+                <a href="./guide.html#walkthrough">user guide</a>: choose your seed phrase, wallet
+                file or spending key, scan, then review.</li>
+              <li><strong>Check the review screen.</strong> Confirm the destination, the fee and
+                any batches Argos says it cannot pay. Imported Sapling accounts and transparent
+                funds may produce several transactions.</li>
+              <li><strong>Keep every transaction ID</strong> and save the recovery report. Confirm
+                the funds arrived in your destination wallet before you retire the old seed,
+                wallet file or key.</li>
+            </ol>
+            <p>
+              Argos cannot spend Sprout funds. Sprout has been unspendable since NU7.
+            </p>
+          </section>
+
+          <section id="other-wallets">
+            <h2>If your funds are in another wallet</h2>
+            <p>
+              If your Sapling funds are in a wallet that is still maintained, use that wallet's
+              own migration feature or instructions. The proposal links a video guide for moving
+              Sapling funds to Ironwood with Zkool. Argos is meant for wallets and keys that no
+              longer have a working app.
+            </p>
+          </section>
+
+          <section id="missed">
+            <h2>If you miss the date</h2>
+            <p>
+              If the pause happens and your funds are still in Sapling, they stay where they are.
+              They are not lost and nobody else can move them. Keep your seed phrase, wallet file
+              and keys safe, because recovery will need them, and watch for official
+              announcements of the recovery upgrade. Argos plans to support post-quantum recovery
+              for Sapling users once it goes live.
+            </p>
+          </section>
+
+          <section id="scams">
+            <h2>Scam warning</h2>
+            <div class="callout">
+              <strong>Nobody needs your seed phrase or keys to help you.</strong>
+              <span>
+                Treat any offer to move or "unpause" your funds for you as a scam. Argos support
+                will never ask for your seed phrase, wallet file, passphrase or spending key.
+                Enter recovery secrets only in the signed Argos desktop app, never on a website.
+              </span>
+            </div>
+            <p>
+              Stuck or unsure? <a href="./index.html#help">Contact us</a> through GitHub
+              Discussions, the Signal group or email.
+            </p>
+          </section>
+        </article>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <span>Argos Rescue Wallet</span>
+      <a href="./index.html">Splash Page</a>
+      <a href="./guide.html">User Guide</a>
+      <a href="./index.html#help">Get help</a>
+      <a href="https://github.com/sovright/argos">Source</a>
+      <a href="./zh/sapling-migration.html" hreflang="zh-Hans" lang="zh-Hans">中文</a>
+    </footer>
+  </body>
+</html>

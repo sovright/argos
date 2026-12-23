@@ -9,6 +9,9 @@
     />
     <meta name="theme-color" content="#5d8aa8" />
     <link rel="canonical" href="https://argos.sovright.com/guide.html" />
+    <link rel="alternate" hreflang="en" href="https://argos.sovright.com/guide.html" />
+    <link rel="alternate" hreflang="zh-Hans" href="https://argos.sovright.com/zh/guide.html" />
+    <link rel="alternate" hreflang="x-default" href="https://argos.sovright.com/guide.html" />
     <meta property="og:locale" content="en_US" />
     <meta property="og:type" content="article" />
     <meta property="og:site_name" content="Sovright" />
@@ -57,7 +60,9 @@
           <a href="#before">Before You Start</a>
           <a href="#walkthrough">Walkthrough</a>
           <a href="#troubleshooting">Troubleshooting</a>
+          <a href="./sapling-migration.html">Sapling migration</a>
           <a href="./index.html#help">Get help</a>
+          <a class="lang-switch" href="./zh/guide.html" hreflang="zh-Hans" lang="zh-Hans">中文</a>
         </nav>
         <a class="sovright-mark" href="https://sovright.com" aria-label="Sovright">
           <img src="./assets/sovright-logo-caption.svg" alt="Sovright" />
@@ -80,6 +85,7 @@
           <a href="#before">Before you start</a>
           <a href="#install">Install</a>
           <a href="#walkthrough">Recovery walkthrough</a>
+          <a href="#sapling">Sapling migration</a>
           <a href="#sprout">Sprout after NU7</a>
           <a href="#report">Recovery report</a>
           <a href="#troubleshooting">Troubleshooting</a>
@@ -89,6 +95,12 @@
         <article class="guide-content">
           <section id="before">
             <h2>Before You Start</h2>
+            <div class="callout">
+              <strong>A Sapling pause from January 12, 2027 is proposed.</strong>
+              <span>It is not decided yet. If an old wallet holds Sapling funds, read the
+                <a href="./sapling-migration.html">Sapling migration guide</a> and move them
+                early.</span>
+            </div>
             <div class="callout">
               <strong>Sprout funds are unspendable under NU7.</strong>
               <span>NU7 disallows version 4 transactions, the only format supporting Sprout
@@ -195,6 +207,16 @@
               Review broadcast and confirmation results. Transactions may remain pending if they
               were accepted by lightwalletd but not mined before the bounded wait window ends.
             </p>
+          </section>
+
+          <section id="sapling">
+            <h2>Sapling migration</h2>
+            <p>A community proposal would pause every Sapling transaction through a soft fork
+              from January 12, 2027 until post-quantum recovery goes live. It is still being
+              polled and is not decided. To move funds out of Sapling, use Argos 2.1.0 or later
+              and choose a Unified Address with an Orchard receiver; after NU8 the funds are
+              paid into Ironwood. The <a href="./sapling-migration.html">Sapling migration
+              guide</a> has the details.</p>
           </section>
 
           <section id="nu7-supported">
@@ -322,6 +344,7 @@
       <a href="./index.html">Splash Page</a>
       <a href="./index.html#help">Get help</a>
       <a href="https://github.com/sovright/argos">Source</a>
+      <a href="./zh/guide.html" hreflang="zh-Hans" lang="zh-Hans">中文</a>
     </footer>
   </body>
 </html>

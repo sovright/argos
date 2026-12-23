@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Argos 是一款本地优先的桌面救援钱包，用于恢复 ZecWallet Lite 助记词、旧钱包文件和独立的 Zcash 支付密钥。"
+    />
+    <meta name="theme-color" content="#5d8aa8" />
+    <meta name="robots" content="noarchive" />
+    <link rel="canonical" href="https://argos.sovright.com/zh/" />
+    <link rel="alternate" hreflang="en" href="https://argos.sovright.com/" />
+    <link rel="alternate" hreflang="zh-Hans" href="https://argos.sovright.com/zh/" />
+    <link rel="alternate" hreflang="x-default" href="https://argos.sovright.com/" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Sovright" />
+    <meta property="og:title" content="Argos 救援钱包 | Sovright" />
+    <meta
+      property="og:description"
+      content="通过本地优先的桌面流程，恢复 ZecWallet Lite 助记词、zcashd wallet.dat 文件和独立 Sapling 密钥。"
+    />
+    <meta property="og:url" content="https://argos.sovright.com/zh/" />
+    <meta property="og:image" content="https://argos.sovright.com/assets/zeck-og.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Argos 救援钱包社交卡片，带有 Sovright 品牌和桌面恢复预览。" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Argos 救援钱包 | Sovright" />
+    <meta name="twitter:description" content="通过本地优先的桌面流程恢复旧的 Zcash 钱包和支付密钥。" />
+    <meta name="twitter:image" content="https://argos.sovright.com/assets/zeck-og.png" />
+    <title>Argos 救援钱包 | Sovright</title>
+    <link rel="icon" href="../assets/zeck-icon.svg" />
+    <link rel="stylesheet" href="../styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="./index.html" aria-label="Argos 首页">
+        <img src="../assets/zeck-icon.svg" alt="" width="32" height="32" />
+        <span>Argos</span>
+      </a>
+      <div class="header-right">
+        <nav class="site-nav" aria-label="主导航">
+          <a href="#demo">演示</a>
+          <a href="#recovery-flow">工作原理</a>
+          <a href="#support">支持我们</a>
+          <a href="#safety">安全</a>
+          <a href="#download">下载</a>
+          <a href="#help">获取帮助</a>
+          <a href="./guide.html">用户指南</a>
+          <a href="./sapling-migration.html">Sapling 迁移</a>
+          <a class="lang-switch" href="../index.html" hreflang="en" lang="en">English</a>
+        </nav>
+        <a class="sovright-mark" href="https://sovright.com" aria-label="Sovright">
+          <img src="../assets/sovright-logo-caption.svg" alt="Sovright" />
+        </a>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="hero-copy">
+          <p class="eyebrow">旧版 Zcash 恢复</p>
+          <h1>Argos 救援钱包</h1>
+          <p class="hero-lede">
+            一个谨慎可靠的桌面恢复工作区，适用于 ZecWallet Lite 助记词、旧钱包文件和独立 Sapling 支付密钥。所有内容都在本地检查，扫描历史区块链，然后把可恢复的资金归集到新版 Zcash 地址。</p>
+          <div class="hero-actions" aria-label="主要操作">
+            <a class="button primary" href="#download">下载桌面应用</a>
+            <a class="button secondary" href="./guide.html">阅读指南</a>
+          </div>
+          <ul class="assurance-list" aria-label="产品保证">
+            <li>助记词、钱包文件和密钥</li>
+            <li>本地 Rust 后端</li>
+            <li>经过独立审计</li>
+            <li>支持主网和测试网</li>
+          </ul>
+        </div>
+
+        <div class="product-visual" aria-label="Argos 桌面恢复预览">
+          <div class="window-bar">
+            <span></span>
+            <span></span>
+            <span></span>
+            <strong>Argos 恢复会话</strong>
+          </div>
+          <div class="recovery-panel">
+            <div class="sidebar-preview">
+              <p>第 4 步</p>
+              <strong>恢复扫描</strong>
+              <span>正在同步压缩区块</span>
+            </div>
+            <div class="scan-preview">
+              <div class="metric-row">
+                <div>
+                  <span>服务器</span>
+                  <strong>lightwalletd</strong>
+                </div>
+                <div>
+                  <span>进度</span>
+                  <strong>63%</strong>
+                </div>
+                <div>
+                  <span>账户</span>
+                  <strong>20</strong>
+                </div>
+              </div>
+              <div class="progress-track"><span></span></div>
+              <table aria-label="账户恢复总额示例">
+                <thead>
+                  <tr>
+                    <th>账户</th>
+                    <th>Sapling</th>
+                    <th>Orchard</th>
+                    <th>合计</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>0</td>
+                    <td>0.4821</td>
+                    <td>0.0000</td>
+                    <td>0.4821 ZEC</td>
+                  </tr>
+                  <tr>
+                    <td>1</td>
+                    <td>0.0000</td>
+                    <td>0.1260</td>
+                    <td>0.1260 ZEC</td>
+                  </tr>
+                  <tr>
+                    <td>2</td>
+                    <td>0.0000</td>
+                    <td>0.0000</td>
+                    <td>扫描中</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="notice-band" id="sapling-pause">
+        <div>
+          <p class="eyebrow">Sapling 迁移</p>
+          <h2>有提案拟于 1 月 12 日暂停 Sapling</h2>
+        </div>
+        <p>
+          一项社区提案拟从 2027 年 1 月 12 日起暂停所有 Sapling 交易，直到抗量子恢复方案上线。投票将于2027 年 1 月 5 日（UTC）结束，目前尚未定案。如果您的旧钱包或密钥中仍有 Sapling 资金，请现在就迁出，尤其是 zcashd 钱包文件和独立支付密钥。<a href="./sapling-migration.html">阅读迁移说明</a>。</p>
+      </section>
+
+      <section class="notice-band" id="notice">
+        <div>
+          <p class="eyebrow">重要提示</p>
+          <h2>本网站不是钱包</h2>
+        </div>
+        <p>
+          这是一个下载页面，这里没有、也永远不会有输入助记词的地方。Argos 是桌面应用；所有敏感操作（助记词处理、密钥派生、扫描、签名）都在您的电脑上本地完成。如果任何网站要求您输入 ZecWallet Lite
+          助记词，请立即离开。</p>
+      </section>
+
+      <section class="notice-band" id="ironwood">
+        <div>
+          <p class="eyebrow">需要更新</p>
+          <h2>旧版本已无法归集</h2>
+        </div>
+        <p>
+          Zcash 已在区块 <strong>3,428,143</strong> 激活 Ironwood 网络升级（NU6.3）。Argos <strong>1.1.0</strong>
+          及更高版本可以处理这一升级。更早的版本仍能正确扫描并显示余额，但网络会拒绝它们构建的归集交易，因此恢复无法完成。即使出现这种情况，资金也不会丢失或被移动，您只需要使用<a href="#download">下方</a>的最新版本。</p>
+      </section>
+
+      <section class="section demo-section" id="demo">
+        <div class="section-heading demo-heading">
+          <p class="eyebrow">实际演示</p>
+          <h2>大约一分钟恢复一个钱包</h2>
+          <p>
+            一段无声、带字幕的助记词流程演示：粘贴助记词、扫描所有账户、确认并归集。钱包文件和独立密钥的恢复使用相同的扫描和确认保护措施。演示视频中的界面为英文。</p>
+        </div>
+        <figure class="demo-figure">
+          <div class="demo-frame">
+            <video
+              class="demo-video"
+              src="../assets/argos-demo.mp4"
+              poster="../assets/argos-demo-poster.jpg"
+              width="1080"
+              height="1080"
+              autoplay
+              muted
+              loop
+              playsinline
+              preload="metadata"
+              aria-label="Argos 恢复演示：粘贴助记词、扫描账户、确认并归集资金"
+            ></video>
+          </div>
+          <figcaption>
+            想看详细说明？请阅读<a href="./guide.html">用户指南</a>，或<a href="#download">下载桌面应用</a>。</figcaption>
+        </figure>
+      </section>
+
+      <section class="section" id="recovery-flow">
+        <div class="section-heading">
+          <p class="eyebrow">恢复流程</p>
+          <div class="legacy-badge">
+            <h2>专为旧版 Zcash 恢复材料打造</h2>
+          </div>
+          <p>
+            Argos 可以读取 ZecWallet Lite 助记词和钱包文件、zcashd <code>wallet.dat</code>，以及独立 Sapling 支付密钥。它会显示每个来源包含的内容，并在每一步都清晰可见的情况下，引导您转移可恢复的资金。</p>
+        </div>
+
+        <div class="flow-grid">
+          <article class="info-card">
+            <span class="step-number">01</span>
+            <h3>选择恢复来源</h3>
+            <p>输入助记词、打开钱包文件，或粘贴独立支付密钥。钱包文件只读不写，敏感数据始终留在本地。</p>
+          </article>
+          <article class="info-card">
+            <span class="step-number">02</span>
+            <h3>告诉 Argos 从哪里开始扫描</h3>
+            <p>选择开始日期或区块高度。越早扫描越彻底；越晚扫描越快。</p>
+          </article>
+          <article class="info-card">
+            <span class="step-number">03</span>
+            <h3>在所有地址中找到您的资金</h3>
+            <p>恢复覆盖透明、Sapling 和 Orchard 资金。钱包导入会识别不受支持的 Sprout 记录，并说明 NU7 的花费限制。</p>
+          </article>
+          <article class="info-card">
+            <span class="step-number">04</span>
+            <h3>确认并发送到新钱包</h3>
+            <p>广播前核对目标地址、手续费和备注。在您确认之前，任何资金都不会离开您的掌控。</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="section split-section">
+        <div>
+          <p class="eyebrow">适用人群</p>
+          <h2>适合持有旧 Zcash 钱包和备份的用户</h2>
+          <p>
+            普通的 ZecWallet Lite 恢复只需要助记词。如果您仍保存着 ZecWallet Lite 或 zcashd 钱包文件，Argos 可以直接读取，包括加密文件。也支持独立 Sapling 支付密钥。</p>
+        </div>
+        <div class="check-panel">
+          <h3>您需要准备</h3>
+          <ul class="check-list">
+            <li>您的助记词、原始钱包文件，或独立支付密钥的备份</li>
+            <li>一个用于接收恢复资金的新版 Zcash 钱包。我们推荐<a href="https://zodl.com">ZODL</a>（iOS / Android，由 Electric Coin Co. 开发），它默认生成统一地址</li>
+            <li>足够的扫描时间，扫描可能需要数小时</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="section support-section" id="support">
+        <div class="support-inner">
+          <div class="support-copy">
+            <p class="eyebrow">支持我们</p>
+            <h2>我们开发它，是因为它必须存在</h2>
+            <p>
+              Argos 原本不在我们的计划之内。我们看到 Zcash 用户因为 ZecWallet Lite 停止维护、又没有简单的替代方案，而无法取回自己的资金。我们找不到能妥善解决这一问题的工具，于是自己做了一个。</p>
+            <p>
+              恢复是免费的，并且永远免费。如果您愿意支持 Argos 和未来 Zcash 工具的持续开发，归集流程中有一个可选的捐赠步骤，您可以捐出所恢复资金的一小部分。无需账户，没有订阅，也没有任何压力。您的捐助帮助我们继续为 Zcash 社区开发工具。</p>
+          </div>
+          <div class="support-panel">
+            <h3>如何运作</h3>
+            <ul class="check-list">
+              <li>在归集确认步骤中，可以输入可选的捐赠比例，默认为 10%</li>
+              <li>应用会计算分配：您的资金发送到您的目标地址，捐赠部分发送给 Sovright</li>
+              <li>确认前会显示两笔输出，您可以清楚看到转出了多少、转到了哪里</li>
+              <li>交易会附带备注，方便您把链上交易与本次会话对应起来</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="section safety-section" id="safety">
+        <div class="section-heading">
+          <p class="eyebrow">安全</p>
+          <h2>根据资金规模选择电脑</h2>
+          <p>
+            输入助记词或支付密钥、打开钱包文件，本身就有风险。请根据要恢复的金额采取相应的防护措施；归集完成后，请停用旧的恢复材料。</p>
+        </div>
+        <div class="safety-grid">
+          <article class="info-card">
+            <h3>大额资金</h3>
+            <p>
+              使用一台全新的电脑进行恢复，最好是用现金购买，并用经过验证的系统安装程序设置。在这个级别，恢复出厂设置是不够的，因为它无法清除长期使用的电脑上可能已经存在的固件级恶意软件。</p>
+          </article>
+          <article class="info-card">
+            <h3>小额资金</h3>
+            <p>
+              在恢复期间，这台电脑上除了 Argos 和操作系统之外不要运行任何程序。不要浏览网页、不要登录邮箱、不要打开不必要的密码管理器，也不要打开其他应用。确保已开启全盘加密、系统已更新，并且没有其他人在使用这台电脑。</p>
+          </article>
+          <article class="info-card">
+            <h3>需要联网</h3>
+            <p>
+              Argos 从公共服务器读取 Zcash 区块，因此无法在离线（物理隔离）的电脑上使用。扫描使用 lightwalletd。您的助记词和支付密钥绝不会离开您的电脑，只有公开的区块数据会传入，也只有最终的归集交易会发出。</p>
+          </article>
+          <article class="info-card">
+            <h3>如果您先用 ZODL 测试过</h3>
+            <p>
+              常见问题中的诊断步骤会让您先在 ZODL 中试用助记词。确认 Argos 是合适的工具之后，请从手机上删除那个 ZODL 钱包，它的唯一作用是告诉您资金是否在别处。否则，您的助记词就多存放在了一个需要留意的地方。</p>
+          </article>
+          <article class="info-card">
+            <h3>事后停用旧密钥</h3>
+            <p>
+              任何接触过恢复电脑的恶意软件都可能已经得知助记词、钱包密码或独立密钥。长期的风险在于密钥本身，而不是电脑。请归集到一个全新的钱包，确认交易后再停用旧备份。在所有相关资金池都转移完成之前，请保留原始钱包文件。</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="section download-section" id="download">
+        <div class="section-heading">
+          <p class="eyebrow">下载</p>
+          <h2>在可信的桌面电脑上安装 Argos</h2>
+          <p>
+            请在下方选择适用于您操作系统的版本，或从<a href="https://github.com/sovright/argos/releases">GitHub 上的项目发布页面</a>获取任一版本。如果发布时附有校验和或签名，请进行验证。</p>
+          <p>
+            Argos 已由 <a href="https://leastauthority.com">Least Authority</a> 进行独立审计，最终报告中的所有问题和建议均已标记为已解决。<a href="../assets/least-authority-argos-audit-2026-06-29.pdf">阅读审计报告（PDF，英文）</a>。</p>
+        </div>
+        <div class="download-grid">
+          <a class="download-card" href="https://github.com/sovright/argos/releases">
+            <span>macOS（Apple 芯片和 Intel）</span>
+            <strong>查看 macOS 版本</strong>
+          </a>
+          <a class="download-card" href="https://github.com/sovright/argos/releases">
+            <span>Windows</span>
+            <strong>查看 Windows 版本</strong>
+          </a>
+          <a class="download-card" href="https://github.com/sovright/argos/releases">
+            <span>Linux</span>
+            <strong>查看 Linux 版本</strong>
+          </a>
+        </div>
+      </section>
+
+      <section class="section help-section" id="help">
+        <div class="section-heading">
+          <p class="eyebrow">获取帮助</p>
+          <h2>有疑问，或者恢复中途卡住了？</h2>
+          <p>
+            当资金悬而未决时，恢复过程会让人紧张。您可以通过任何合适的渠道联系我们，每个渠道都由 Argos 的开发者亲自查看。我们可能需要用英文回复。</p>
+        </div>
+        <div class="help-grid">
+          <article class="info-card help-card">
+            <h3>GitHub Discussions</h3>
+            <p>
+              公开问答，适合安装问题、错误信息，以及答案也能帮到其他人的问题。内容可被搜索和索引，最适合不涉及敏感信息的技术问题。</p>
+            <a class="help-link" href="https://github.com/sovright/argos/discussions" target="_blank" rel="noreferrer">打开 Discussions →</a>
+          </article>
+          <article class="info-card help-card">
+            <h3>Signal 群组</h3>
+            <p>
+              端到端加密的实时帮助。用手机扫描二维码，或在电脑上使用邀请链接。您的手机号码保持私密，其他成员只能看到您的 Signal 用户名。</p>
+            <img class="help-qr" src="../assets/signal-qr.png" alt="加入 Argos Signal 支持群组的二维码" width="180" height="180" loading="lazy" />
+            <a class="help-link" href="https://signal.group/#CjQKIKE0kww-DmAPcnN92JPeSt7_e2YYyLOy11l1up_vHvC1EhDUYW2_t9TDKpeXh7lP2l5Q" target="_blank" rel="noreferrer">加入 Signal 群组 →</a>
+          </article>
+          <article class="info-card help-card">
+            <h3>电子邮件</h3>
+            <p>
+              想要一对一的帮助，或者不习惯群聊？请直接给我们发邮件。适合希望使用私密、非实时渠道的用户。</p>
+            <a class="help-link" href="mailto:support@sovright.com">support@sovright.com</a>
+          </article>
+        </div>
+        <p class="help-disclaimer">
+          <strong>Argos 支持人员绝不会索要您的助记词、钱包文件、钱包密码或支付密钥。</strong>
+          任何这样做的人，无论是在 Signal、邮件还是其他任何地方，都是骗子。只在已签名的 Argos 桌面应用中输入恢复密钥。</p>
+      </section>
+
+      <section class="section faq-section">
+        <div class="section-heading">
+          <p class="eyebrow">常见问题</p>
+          <h2>常见问题解答</h2>
+        </div>
+        <div class="faq-list">
+          <details>
+            <summary>我怎么知道 Argos 能不能帮到我？</summary>
+            <p>
+              一个不错的初步测试：把您的 ZecWallet Lite 助记词输入 <a href="https://zodl.com">ZODL</a>。ZODL 每个助记词只派生一个地址，所以如果您记得 ZecWallet Lite 里有资金，但 ZODL 显示为零，那么这些资金几乎肯定在 ZecWallet Lite 生成的其他地址上，而 Argos 正是为找到它们而设计的。</p>
+          </details>
+          <details>
+            <summary>Argos 能恢复哪些类型的 Zcash 资金？</summary>
+            <p>
+              Argos 可以从 ZecWallet Lite 助记词和受支持的钱包文件中恢复透明、Sapling 和 Orchard 资金。在 NU7 之下，Sprout 资金无法花费。Argos 会识别钱包文件中的 Sprout 记录，并继续恢复受支持的资金。</p>
+          </details>
+          <details>
+            <summary>拟议的 Sapling 暂停会影响我吗？</summary>
+            <p>
+              如果您的资金仍在 Sapling 中，可能会。一项提案拟从 2027 年 1 月 12 日起暂停所有 Sapling 交易，目前尚未定案。请使用 Argos 2.1.0 或更高版本，把资金归集到带有 Orchard 接收方的统一地址。详见<a href="./sapling-migration.html">Sapling 迁移说明</a>。</p>
+          </details>
+          <details>
+            <summary>恢复之前需要更新 Argos 吗？</summary>
+            <p>
+              如果您的版本较旧，需要。Zcash 已在主网区块 <strong>3,428,143</strong> 激活 Ironwood 网络升级（NU6.3）。Argos <strong>1.1.0</strong> 及更高版本可以处理这一升级；更早的版本仍能扫描并显示余额，但网络会拒绝它们构建的归集交易，因此恢复无法完成。资金不会丢失或被移动，您只需要使用最新版本。本页的下载链接始终指向最新发布的版本。</p>
+          </details>
+          <details>
+            <summary>如果扫描途中电脑崩溃或我关闭了应用，会怎样？</summary>
+            <p>
+              不会丢失任何东西。Argos 会把进度保存在本地工作区中，因此您可以重新打开应用，从上次的位置继续，而不必从头扫描区块链。升级到 1.5.5 时，缺少当前存储保护的旧工作区需要在新的数据目录中重新扫描。请保留旧数据和原始钱包或密钥，并在再次恢复这些资金之前核对所有待确认的交易。</p>
+          </details>
+          <details>
+            <summary>从哪里获取目标统一地址？</summary>
+            <p>
+              我们推荐 <a href="https://zodl.com">ZODL</a>（原名 Zashi），这是 Electric Coin Co. 推出的免费手机钱包，支持 iOS 和 Android。打开 ZODL，点击“收款”，复制显示的统一地址。为了把地址准确无误地传到电脑上，可以通过 Signal 的“备忘录”(Note to Self)
+              或能在设备间同步的笔记应用发给自己。目标统一地址是公开的，所以这一步只是为了避免抄错，与安全无关。任何支持统一地址的新版 Zcash 钱包都可以，只要确保您掌握它的助记词。</p>
+          </details>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <span>Argos 救援钱包</span>
+      <a href="./guide.html">用户指南</a>
+      <a href="./sapling-migration.html">Sapling 迁移</a>
+      <a href="#help">获取帮助</a>
+      <a href="../assets/least-authority-argos-audit-2026-06-29.pdf">安全审计</a>
+      <a href="https://github.com/sovright/argos">源代码</a>
+      <a href="../index.html" hreflang="en" lang="en">English</a>
+    </footer>
+  </body>
+</html>
