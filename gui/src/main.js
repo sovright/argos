@@ -4,6 +4,11 @@ function invoke(...args) {
 function listen(...args) {
   return window.__TAURI__.event.listen(...args);
 }
+// Text the page cannot translate in place (native dialogs, OS notifications)
+// goes through the active locale explicitly; see i18n.js.
+function tr(text) {
+  return window.argosI18n ? window.argosI18n.t(text) : text;
+}
 
 // External links open in the OS default app. The Tauri webview has no in-app
 // browser and a strict CSP, so a bare target="_blank" would die silently —
@@ -1659,7 +1664,7 @@ function notifyScanComplete(progress) {
     case "error":     title = "Argos scan failed"; break;
     default: return;
   }
-  invoke("notify_user", { title, body: scanCompletionSummary(progress) }).catch(() => {});
+  invoke("notify_user", { title: tr(title), body: tr(scanCompletionSummary(progress)) }).catch(() => {});
 }
 
 function cleanupListeners() {
@@ -2474,19 +2479,19 @@ async function retryStoredSweepTransaction(txid) {
   if (!handle || !current ||
       !["submission_unknown", "not_submitted"].includes(txStatusKind(current.status)) ||
       state.reconciliationPending) return;
-  if (!window.confirm(
+  if (!window.confirm(tr(
     `Retry only the exact saved transaction ${txid}? The app will first check its current status. ` +
     "No new transaction will be built or signed."
-  )) return;
+  ))) return;
   const network = context.scanConfig?.network ?? state.scanConfig?.network ?? "the configured network";
   const dataDir = context.scanConfig?.data_dir ?? state.scanConfig?.data_dir ?? "the configured data directory";
   if (typeof window.prompt !== "function") {
     setStatus("complete-reconciliation-status", "Full txid confirmation is unavailable; transaction was not retried.", "error");
     return;
   }
-  const typedTxid = window.prompt(
+  const typedTxid = window.prompt(tr(
     `Saved transactions cover ${network} in ${dataDir} and may belong to another wallet. ` +
-    `To retry only the exact stored bytes for ${txid}, type the full txid:`,
+    `To retry only the exact stored bytes for ${txid}, type the full txid:`),
     "",
   );
   if (typedTxid === null) return;
@@ -2752,13 +2757,13 @@ $("delete-workspace").addEventListener("click", async () => {
     setStatus("delete-workspace-status", "No workspace to delete.", "error");
     return;
   }
-  const confirmed = window.confirm(
+  const confirmed = window.confirm(tr(
     "Delete the recovery workspace?\n\n" +
       "This permanently removes the viewing keys and note cache for this seed from disk. " +
       "Make sure you have verified the swept funds in your destination wallet first.\n\n" +
       "Note: on SSDs this is not a cryptographic wipe — the data may persist at the " +
       "block-device level until the cells are overwritten.",
-  );
+  ));
   if (!confirmed) return;
 
   const btn = $("delete-workspace");

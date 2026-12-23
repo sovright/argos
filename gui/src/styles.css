@@ -656,6 +656,40 @@ pre {
   color: var(--ink);
 }
 
+.language-picker select {
+  appearance: none;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.55);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+
+.language-picker select:hover,
+.language-picker select:focus-visible {
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--ink);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Uppercase tracking is a Latin typographic device; it only spreads CJK text. */
+:lang(zh) .eyebrow,
+:lang(zh) .guide-btn {
+  letter-spacing: normal;
+}
+
 .donate-btn {
   color: var(--accent);
   border-color: var(--accent-soft);
