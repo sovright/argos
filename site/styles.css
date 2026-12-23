@@ -882,3 +882,28 @@ details p {
     padding: 10px 6px;
   }
 }
+
+/* Language switcher and Simplified Chinese pages (site/zh/). */
+.site-nav .lang-switch {
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+:lang(zh) body,
+body:lang(zh) {
+  font-family: Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+    "Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+  line-height: 1.7;
+}
+
+:lang(zh) h1,
+:lang(zh) h2 {
+  font-family: Georgia, "Songti SC", "Noto Serif SC", "Noto Serif CJK SC",
+    "Source Han Serif SC", SimSun, serif;
+  line-height: 1.25;
+}
+
+:lang(zh) .eyebrow {
+  letter-spacing: 0.04em;
+}
